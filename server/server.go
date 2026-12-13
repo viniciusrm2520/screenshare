@@ -1,0 +1,353 @@
+// Package server hosts the web page and relays signaling between the people
+// in a room. It never touches media: streams go browser to browser (WebRTC),
+// through the TURN relay when a direct path fails.
+//
+// WebSocket protocol on /ws (JSON text frames):
+//
+//	client -> server  {"t":"join","room":"sala","name":"Ana"}
+//	server -> client  {"t":"welcome","id":3,"peers":[{"id":1,"name":"Bia","live":true}],"ice":[...]}
+//	server -> others  {"t":"joined","peer":{"id":3,"name":"Ana","live":false}}
+//	server -> others  {"t":"left","id":3}
+//	client -> server  {"t":"live","on":true}             (started / stopped sharing)
+//	server -> room    {"t":"live","id":3,"on":true}
+//	client -> server  {"t":"signal","to":1,"data":{...}}  (WebRTC offer/answer/ICE, control)
+//	server -> client  {"t":"signal","from":3,"data":{...}}
+//	client -> server  {"t":"ping","stream":1,"x":0.4,"y":0.6}
+//	server -> room    {"t":"ping","from":3,"stream":1,"x":0.4,"y":0.6}
+package server
+
+import (
+	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"io/fs"
+	"log"
+	"net/http"
+	"strings"
+	"sync"
+	"time"
+	"unicode/utf8"
+
+	"github.com/coder/websocket"
+)
+
+// Config for one server instance.
+type Config struct {
+	Addr string
+	// Static files of the page.
+	Web fs.FS
+	// TURN relay: coturn's use-auth-secret. Empty URLs: STUN only.
+	TurnURLs   []string
+	TurnSecret string
+}
+
+// ICEServer is handed to browsers in "welcome".
+type ICEServer struct {
+	URLs       []string `json:"urls"`
+	Username   string   `json:"username,omitempty"`
+	Credential string   `json:"credential,omitempty"`
+}
+
+const (
+	maxRooms       = 200
+	maxPerRoom     = 30
+	maxNameLen     = 32
+	maxRoomLen     = 40
+	maxSignalBytes = 64 << 10
+	pingsPerWindow = 8
+	pingWindow     = 3 * time.Second
+)
+
+type peer struct {
+	id    int
+	name  string
+	live  bool
+	out   chan []byte
+	pings []time.Time
+}
+
+type room struct {
+	peers map[int]*peer
+}
+
+type hub struct {
+	mu     sync.Mutex
+	rooms  map[string]*room
+	nextID int
+	cfg    Config
+}
+
+// Handler returns the HTTP handler: the page, /ws and /healthz.
+func Handler(cfg Config) http.Handler {
+	h := &hub{rooms: map[string]*room{}, cfg: cfg}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/ws", h.serveWS)
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
+	files := http.FileServerFS(cfg.Web)
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		// /r/<room> is the same page; the script reads the room from the path.
+		if strings.HasPrefix(r.URL.Path, "/r/") {
+			r2 := r.Clone(r.Context())
+			r2.URL.Path = "/"
+			files.ServeHTTP(w, r2)
+			return
+		}
+		files.ServeHTTP(w, r)
+	})
+	return securityHeaders(mux)
+}
+
+func securityHeaders(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Permissions-Policy", "display-capture=(self)")
+		next.ServeHTTP(w, r)
+	})
+}
+
+// Run serves until ctx ends.
+func Run(ctx context.Context, cfg Config) error {
+	srv := &http.Server{Addr: cfg.Addr, Handler: Handler(cfg), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		shutdown, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		srv.Shutdown(shutdown)
+	}()
+	log.Printf("server: listening on %s", cfg.Addr)
+	err := srv.ListenAndServe()
+	if err == http.ErrServerClosed {
+		return nil
+	}
+	return err
+}
+
+// iceServers: STUN always; TURN with a credential valid for a day when
+// configured (coturn REST API scheme: user "<expiry>:screenshare", password
+// base64(HMAC-SHA1(secret, user))).
+func (h *hub) iceServers() []ICEServer {
+	list := []ICEServer{{URLs: []string{"stun:stun.l.google.com:19302"}}}
+	if len(h.cfg.TurnURLs) > 0 && h.cfg.TurnSecret != "" {
+		user := fmt.Sprintf("%d:screenshare", time.Now().Add(24*time.Hour).Unix())
+		mac := hmac.New(sha1.New, []byte(h.cfg.TurnSecret))
+		mac.Write([]byte(user))
+		list = append(list, ICEServer{URLs: h.cfg.TurnURLs, Username: user, Credential: base64.StdEncoding.EncodeToString(mac.Sum(nil))})
+	}
+	return list
+}
+
+func clean(s string, max int) string {
+	s = strings.TrimSpace(s)
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if r < 32 || r == 127 {
+			continue
+		}
+		if n >= max {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return b.String()
+}
+
+type inMsg struct {
+	T      string          `json:"t"`
+	Room   string          `json:"room"`
+	Name   string          `json:"name"`
+	On     bool            `json:"on"`
+	To     int             `json:"to"`
+	Data   json.RawMessage `json:"data"`
+	Stream int             `json:"stream"`
+	X      float64         `json:"x"`
+	Y      float64         `json:"y"`
+}
+
+type peerInfo struct {
+	ID   int    `json:"id"`
+	Name string `json:"name"`
+	Live bool   `json:"live"`
+}
+
+func mustJSON(v any) []byte {
+	b, _ := json.Marshal(v)
+	return b
+}
+
+func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
+	// Same-origin only: the page and this socket are served together. A
+	// reverse proxy keeps Host, so Origin's host must match it.
+	c, err := websocket.Accept(w, r, nil)
+	if err != nil {
+		return
+	}
+	c.SetReadLimit(maxSignalBytes)
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+
+	// First message must be a join.
+	joinCtx, joinCancel := context.WithTimeout(ctx, 15*time.Second)
+	_, data, err := c.Read(joinCtx)
+	joinCancel()
+	if err != nil {
+		c.Close(websocket.StatusPolicyViolation, "join expected")
+		return
+	}
+	var join inMsg
+	if json.Unmarshal(data, &join) != nil || join.T != "join" {
+		c.Close(websocket.StatusPolicyViolation, "join expected")
+		return
+	}
+	roomName := strings.ToLower(clean(join.Room, maxRoomLen))
+	name := clean(join.Name, maxNameLen)
+	if roomName == "" || name == "" {
+		c.Close(websocket.StatusPolicyViolation, "room and name required")
+		return
+	}
+
+	p := &peer{name: name, out: make(chan []byte, 256)}
+	h.mu.Lock()
+	rm := h.rooms[roomName]
+	if rm == nil {
+		if len(h.rooms) >= maxRooms {
+			h.mu.Unlock()
+			c.Close(websocket.StatusTryAgainLater, "too many rooms")
+			return
+		}
+		rm = &room{peers: map[int]*peer{}}
+		h.rooms[roomName] = rm
+	}
+	if len(rm.peers) >= maxPerRoom {
+		h.mu.Unlock()
+		c.Close(websocket.StatusTryAgainLater, "room is full")
+		return
+	}
+	h.nextID++
+	p.id = h.nextID
+	others := make([]peerInfo, 0, len(rm.peers))
+	for _, o := range rm.peers {
+		others = append(others, peerInfo{o.id, o.name, o.live})
+	}
+	rm.peers[p.id] = p
+	h.broadcastLocked(rm, p.id, mustJSON(map[string]any{"t": "joined", "peer": peerInfo{p.id, p.name, false}}))
+	h.mu.Unlock()
+	log.Printf("server: %q joined %q as #%d", name, roomName, p.id)
+
+	p.out <- mustJSON(map[string]any{"t": "welcome", "id": p.id, "peers": others, "ice": h.iceServers()})
+
+	// Writer.
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case msg := <-p.out:
+				wctx, wcancel := context.WithTimeout(ctx, 10*time.Second)
+				err := c.Write(wctx, websocket.MessageText, msg)
+				wcancel()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	// Keepalive: proxies drop idle sockets.
+	go func() {
+		t := time.NewTicker(25 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				pctx, pcancel := context.WithTimeout(ctx, 10*time.Second)
+				err := c.Ping(pctx)
+				pcancel()
+				if err != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+
+	for {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			break
+		}
+		var m inMsg
+		if json.Unmarshal(data, &m) != nil {
+			continue
+		}
+		h.handle(rm, p, m)
+	}
+
+	h.mu.Lock()
+	delete(rm.peers, p.id)
+	h.broadcastLocked(rm, p.id, mustJSON(map[string]any{"t": "left", "id": p.id}))
+	if len(rm.peers) == 0 {
+		delete(h.rooms, roomName)
+	}
+	h.mu.Unlock()
+	c.Close(websocket.StatusNormalClosure, "")
+	log.Printf("server: #%d left %q", p.id, roomName)
+}
+
+func (h *hub) handle(rm *room, p *peer, m inMsg) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	switch m.T {
+	case "live":
+		p.live = m.On
+		h.broadcastLocked(rm, -1, mustJSON(map[string]any{"t": "live", "id": p.id, "on": m.On}))
+	case "signal":
+		to := rm.peers[m.To]
+		if to == nil || len(m.Data) == 0 || !utf8.Valid(m.Data) {
+			return
+		}
+		send(to, mustJSON(map[string]any{"t": "signal", "from": p.id, "data": m.Data}))
+	case "ping":
+		if !(m.X >= 0 && m.X <= 1 && m.Y >= 0 && m.Y <= 1) {
+			return
+		}
+		now := time.Now()
+		kept := p.pings[:0]
+		for _, t := range p.pings {
+			if now.Sub(t) < pingWindow {
+				kept = append(kept, t)
+			}
+		}
+		p.pings = kept
+		if len(p.pings) >= pingsPerWindow {
+			return
+		}
+		p.pings = append(p.pings, now)
+		h.broadcastLocked(rm, -1, mustJSON(map[string]any{"t": "ping", "from": p.id, "stream": m.Stream, "x": m.X, "y": m.Y}))
+	}
+}
+
+// broadcastLocked sends to everyone in the room except `except`.
+func (h *hub) broadcastLocked(rm *room, except int, msg []byte) {
+	for id, o := range rm.peers {
+		if id != except {
+			send(o, msg)
+		}
+	}
+}
+
+// send never blocks: a peer that can't keep up loses messages rather than
+// stalling the room.
+func send(p *peer, msg []byte) {
+	select {
+	case p.out <- msg:
+	default:
+	}
+}

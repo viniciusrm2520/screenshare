@@ -1,0 +1,15 @@
+# ScreenShare site next to an existing coturn (use-auth-secret).
+# Put it behind your HTTPS reverse proxy: browsers only share screens on
+# https:// pages (or localhost).
+services:
+  screenshare:
+    build: .
+    container_name: screenshare
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Comma-separated. Same host/port your coturn listens on.
+      TURN_URLS: "turn:turn.example.com:3478?transport=udp,turn:turn.example.com:3478?transport=tcp"
+      # coturn's --static-auth-secret.
+      TURN_SECRET: "TROQUE_PELO_SEU_SEGREDO"

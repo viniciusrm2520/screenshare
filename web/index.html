@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ScreenShare</title>
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <!-- Entrada: nome da sala e apelido -->
+  <main id="lobby" class="lobby" hidden>
+    <form id="join-form" class="card join">
+      <div class="brand"><img src="/icon.svg" alt="" width="40" height="40"> ScreenShare</div>
+      <p class="muted">Compartilhe a tela com amigos direto no navegador.</p>
+      <label>Sala
+        <input id="join-room" name="room" maxlength="40" autocomplete="off" required placeholder="ex.: jogatina">
+      </label>
+      <label>Seu nome
+        <input id="join-name" name="name" maxlength="32" autocomplete="nickname" required placeholder="ex.: Ana">
+      </label>
+      <button class="primary" type="submit">Entrar</button>
+    </form>
+  </main>
+
+  <!-- Sala -->
+  <div id="room" class="room" hidden>
+    <header class="topbar">
+      <div class="brand small"><img src="/icon.svg" alt="" width="26" height="26"> <span id="room-title"></span></div>
+      <div class="top-actions">
+        <button id="copy-link" title="Copiar o link da sala">🔗 Copiar link</button>
+        <button id="share-btn" class="primary">🖥️ Compartilhar tela</button>
+        <button id="leave-btn" class="danger">Sair</button>
+      </div>
+    </header>
+
+    <div id="notices" class="notices" aria-live="polite"></div>
+
+    <section class="layout">
+      <aside class="people card">
+        <h2>Na sala</h2>
+        <ul id="people"></ul>
+        <div id="self-preview" class="self-preview" hidden>
+          <div class="label">Você está transmitindo · <span id="viewer-count">0 assistindo</span></div>
+          <div class="stage-wrap mini">
+            <video id="preview" autoplay playsinline muted></video>
+            <div class="pings" id="preview-pings"></div>
+          </div>
+        </div>
+      </aside>
+
+      <section class="stage card" id="stage">
+        <div id="stage-empty" class="stage-empty">
+          <p>Ninguém está sendo assistido.</p>
+          <p class="muted">Clique em <b>Assistir</b> ao lado de quem está ao vivo, ou compartilhe a sua tela.</p>
+        </div>
+        <div id="stage-wrap" class="stage-wrap" hidden tabindex="-1">
+          <video id="remote" autoplay playsinline muted></video>
+          <div class="pings" id="remote-pings"></div>
+          <span id="control-badge" class="control-badge" hidden>Você está no controle</span>
+          <div class="tools">
+            <button id="tool-point" title="Apontar: clique no vídeo para mostrar um ponto a todos">👆</button>
+            <button id="tool-control" title="Pedir para controlar mouse e teclado">🖱️</button>
+            <button id="tool-sound" title="Ativar som">🔇</button>
+            <button id="tool-full" title="Tela cheia">⛶</button>
+            <button id="tool-close" title="Parar de assistir">✕</button>
+          </div>
+          <div class="stage-title" id="stage-title"></div>
+        </div>
+      </section>
+    </section>
+  </div>
+
+  <!-- Opções antes de transmitir -->
+  <dialog id="share-dialog" class="card dialog">
+    <form method="dialog" id="share-form">
+      <h2>Compartilhar tela</h2>
+      <label>Qualidade
+        <select id="share-quality">
+          <option value="720">720p · 30 fps</option>
+          <option value="1080" selected>1080p · 30 fps</option>
+          <option value="1080-60">1080p · 60 fps</option>
+          <option value="source">Original · 60 fps</option>
+          <option value="text">Texto nítido (apresentação) · 5 fps</option>
+        </select>
+      </label>
+      <label class="check"><input type="checkbox" id="share-audio" checked> Enviar o som da tela</label>
+      <label class="check"><input type="checkbox" id="share-pointers" checked> Marcações de quem assiste na minha tela</label>
+      <label class="check"><input type="checkbox" id="share-control" checked> Permitir pedidos de controle remoto</label>
+      <p id="helper-status" class="muted small"></p>
+      <p class="muted small">Para marcações e controle, compartilhe a <b>tela inteira</b> e deixe o ScreenShare aberto na bandeja.</p>
+      <div class="dialog-buttons">
+        <button value="cancel">Cancelar</button>
+        <button value="go" class="primary">Transmitir</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

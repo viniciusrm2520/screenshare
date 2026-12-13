@@ -1,0 +1,264 @@
+// Package helper is the local side of the streamer's page: a WebSocket on
+// 127.0.0.1 through which the page asks for viewers' pointers to be drawn on
+// the real screen, and for remote-control input to be performed.
+//
+// Protocol (JSON text frames):
+//
+//	helper -> page  {"type":"hello","version":"..","overlay":true,"control":true}
+//	page -> helper  {"type":"overlay","x":..,"y":..,"name":"Ana","color":"#22aa88","aspect":1.78,"thumb":"<base64>"}
+//	page -> helper  {"type":"control","on":true,"aspect":..,"thumb":..,"label":"Ana controla este PC"}
+//	helper -> page  {"type":"control","on":true} | {"type":"control","on":false,"reason":".."}
+//	page -> helper  {"type":"input","t":"m"|"b"|"w"|"k",..}
+//	helper -> page  {"type":"controlEnded","reason":"esc"}
+//	page -> helper  {"type":"control","on":false}
+//
+// Only pages from allowed origins may connect: localhost and the configured
+// site. Any website could otherwise drive this socket.
+package helper
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/coder/websocket"
+)
+
+// Port the page connects to. Different from ptt-helper's 37373 so both can run.
+const Port = 37380
+
+// Options for Run.
+type Options struct {
+	Version string
+	// Origins allowed besides localhost, e.g. "https://tela.example.com".
+	Origins []string
+	// Print remote-control input instead of performing it (testing).
+	DryRun bool
+}
+
+// Status is what the tray shows.
+type Status struct {
+	Pages   int32
+	Overlay bool
+	Control bool
+}
+
+const overlayMax = 10
+
+// Run serves the helper socket until ctx ends.
+func Run(ctx context.Context, opts Options, st *Status) error {
+	p := startPlatform(opts.DryRun)
+	st.Overlay, st.Control = p.overlay, p.control
+
+	allowed := map[string]bool{}
+	for _, o := range opts.Origins {
+		if n := normalizeOrigin(o); n != "" {
+			allowed[n] = true
+		}
+	}
+	var nextID atomic.Uint64
+	mux := http.NewServeMux()
+	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+		origin := r.Header.Get("Origin")
+		if !originAllowed(origin, allowed) {
+			log.Printf("helper: refused page from %q", origin)
+			http.Error(w, "origin not allowed", http.StatusForbidden)
+			return
+		}
+		c, err := websocket.Accept(w, r, &websocket.AcceptOptions{InsecureSkipVerify: true})
+		if err != nil {
+			return
+		}
+		id := nextID.Add(1)
+		atomic.AddInt32(&st.Pages, 1)
+		defer atomic.AddInt32(&st.Pages, -1)
+		serve(r.Context(), c, id, origin, opts, p, st)
+	})
+	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", Port))
+	if err != nil {
+		return fmt.Errorf("helper: cannot listen on 127.0.0.1:%d (already running?): %w", Port, err)
+	}
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		<-ctx.Done()
+		srv.Close()
+	}()
+	log.Printf("helper: listening on ws://127.0.0.1:%d (pointers: %v, remote control: %v)", Port, p.overlay, p.control)
+	if err := srv.Serve(ln); err != http.ErrServerClosed {
+		return err
+	}
+	return nil
+}
+
+func normalizeOrigin(o string) string {
+	return strings.TrimRight(strings.ToLower(strings.TrimSpace(o)), "/")
+}
+
+func originAllowed(origin string, allowed map[string]bool) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	h := u.Hostname()
+	if h == "localhost" || h == "127.0.0.1" || h == "::1" {
+		return true
+	}
+	return allowed[normalizeOrigin(origin)]
+}
+
+func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opts Options, p platform, st *Status) {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	c.SetReadLimit(16 << 10)
+	log.Printf("helper: page connected: %s", origin)
+	out := make(chan string, 64)
+	var once sync.Once
+	notify := func(s string) {
+		select {
+		case out <- s:
+		default:
+		}
+	}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case s := <-out:
+				if c.Write(ctx, websocket.MessageText, []byte(s)) != nil {
+					cancel()
+					return
+				}
+			}
+		}
+	}()
+	notify(fmt.Sprintf(`{"type":"hello","version":%q,"overlay":%v,"control":%v}`, opts.Version, p.overlay, p.control))
+
+	var pings []time.Time
+	for {
+		_, data, err := c.Read(ctx)
+		if err != nil {
+			break
+		}
+		var v map[string]any
+		if json.Unmarshal(data, &v) != nil {
+			continue
+		}
+		switch v["type"] {
+		case "overlay":
+			if !p.overlay {
+				continue
+			}
+			now := time.Now()
+			kept := pings[:0]
+			for _, t := range pings {
+				if now.Sub(t) < time.Second {
+					kept = append(kept, t)
+				}
+			}
+			pings = kept
+			if len(pings) >= overlayMax {
+				continue
+			}
+			pings = append(pings, now)
+			x, _ := v["x"].(float64)
+			y, _ := v["y"].(float64)
+			if x < 0 || x > 1 || y < 0 || y > 1 {
+				continue
+			}
+			name, _ := v["name"].(string)
+			name = cleanText(name, 32)
+			if name == "" {
+				name = "?"
+			}
+			color := parseColor(v["color"])
+			aspect, _ := v["aspect"].(float64)
+			p.ping(x, y, name, color, aspect, decodeThumb(v["thumb"]))
+		case "control":
+			on, _ := v["on"].(bool)
+			if !on {
+				p.controlStop(id)
+				notify(`{"type":"control","on":false,"reason":"stopped"}`)
+				continue
+			}
+			if !p.control {
+				notify(`{"type":"control","on":false,"reason":"unsupported"}`)
+				continue
+			}
+			aspect, _ := v["aspect"].(float64)
+			label, _ := v["label"].(string)
+			if err := p.controlStart(id, notify, aspect, decodeThumb(v["thumb"]), cleanText(label, 120)); err != nil {
+				notify(fmt.Sprintf(`{"type":"control","on":false,"reason":%q}`, err.Error()))
+				continue
+			}
+			notify(`{"type":"control","on":true}`)
+		case "input":
+			if p.control {
+				p.controlInput(id, v)
+			}
+		}
+	}
+	once.Do(func() {
+		// A page that goes away mid-session must not leave a viewer in control.
+		p.controlStop(id)
+	})
+	c.Close(websocket.StatusNormalClosure, "")
+	log.Printf("helper: page disconnected: %s", origin)
+}
+
+func cleanText(s string, max int) string {
+	var b strings.Builder
+	n := 0
+	for _, r := range s {
+		if r < 32 || r == 127 {
+			continue
+		}
+		if n >= max {
+			break
+		}
+		b.WriteRune(r)
+		n++
+	}
+	return strings.TrimSpace(b.String())
+}
+
+func parseColor(v any) [3]uint8 {
+	s, _ := v.(string)
+	var r, g, b uint8
+	if len(s) == 7 && s[0] == '#' {
+		if _, err := fmt.Sscanf(s[1:], "%02x%02x%02x", &r, &g, &b); err == nil {
+			return [3]uint8{r, g, b}
+		}
+	}
+	return [3]uint8{45, 212, 191}
+}
+
+func decodeThumb(v any) []byte {
+	s, _ := v.(string)
+	if s == "" || len(s) > 4096 {
+		return nil
+	}
+	b, err := base64.StdEncoding.DecodeString(s)
+	if err != nil || len(b) != thumbW*thumbH {
+		return nil
+	}
+	return b
+}
+
+// platform is what the OS layer provides.
+type platform struct {
+	overlay, control bool
+	ping             func(x, y float64, name string, color [3]uint8, aspect float64, thumb []byte)
+	controlStart     func(owner uint64, notify func(string), aspect float64, thumb []byte, label string) error
+	controlStop      func(owner uint64)
+	controlInput     func(owner uint64, v map[string]any)
+}

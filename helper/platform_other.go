@@ -1,0 +1,21 @@
+//go:build !windows
+
+package helper
+
+import "fmt"
+
+const (
+	thumbW = 32
+	thumbH = 18
+)
+
+// Other systems: no on-screen pointers and no remote control (the page is
+// told so in "hello"); the tray and the site still work.
+func startPlatform(bool) platform {
+	return platform{
+		ping:         func(float64, float64, string, [3]uint8, float64, []byte) {},
+		controlStart: func(uint64, func(string), float64, []byte, string) error { return fmt.Errorf("unsupported") },
+		controlStop:  func(uint64) {},
+		controlInput: func(uint64, map[string]any) {},
+	}
+}

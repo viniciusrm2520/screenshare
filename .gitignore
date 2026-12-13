@@ -1,0 +1,5 @@
+screenshare.exe
+screenshare
+*.log
+/dist/
+screenshare.json
