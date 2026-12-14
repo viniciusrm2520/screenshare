@@ -309,6 +309,18 @@ function renderPeople() {
 
 // ---------- sharing ----------
 
+// Same drawings as WebSpeak3's screen / screenStop icons.
+const SCREEN_ICON = "M3 4h18v12H3zM8 20h8M12 16v4";
+const SCREEN_STOP_ICON = "M3 4h18v12H3zM8 20h8M12 16v4M9 7l6 6M15 7l-6 6";
+
+function setShareButton(live) {
+  const btn = $("share-btn");
+  btn.querySelector("path").setAttribute("d", live ? SCREEN_STOP_ICON : SCREEN_ICON);
+  btn.querySelector("span").textContent = live ? "Parar transmissão" : "Compartilhar tela";
+  btn.classList.toggle("primary", !live);
+  btn.classList.toggle("stop", live);
+}
+
 $("share-btn").onclick = () => {
   if (state.media) {
     stopShare();
@@ -349,8 +361,7 @@ async function startShare() {
   state.quality = q;
   $("preview").srcObject = media;
   $("self-preview").hidden = false;
-  $("share-btn").textContent = "⏹ Parar transmissão";
-  $("share-btn").classList.remove("primary");
+  setShareButton(true);
   send({ t: "live", on: true });
   renderPeople();
   updateViewerCount();
@@ -365,8 +376,7 @@ function stopShare() {
   state.media = null;
   $("preview").srcObject = null;
   $("self-preview").hidden = true;
-  $("share-btn").textContent = "🖥️ Compartilhar tela";
-  $("share-btn").classList.add("primary");
+  setShareButton(false);
   send({ t: "live", on: false });
   renderPeople();
 }

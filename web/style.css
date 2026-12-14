@@ -34,6 +34,9 @@ button:hover { border-color: var(--accent); }
 button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
 button.danger { color: #ffb4b6; border-color: #5a2a2e; background: #2a1518; }
 button:disabled { opacity: 0.5; cursor: default; }
+button.with-icon { display: inline-flex; align-items: center; gap: 7px; }
+button.with-icon .icon { flex: none; }
+button.stop .icon { color: var(--danger); }
 input, select {
   width: 100%;
   padding: 9px 11px;
