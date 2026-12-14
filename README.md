@@ -19,7 +19,7 @@ Tudo vem em um executável Go.
 ```
 
 - **`screenshare.exe`**: ao abrir, fica na bandeja e abre o site no navegador padrão. Ele roda o *helper* local, que desenha as marcações sobre a tela e executa o controle remoto. O helper só aceita páginas do site configurado e de localhost.
-- **`screenshare -server`**: o site em si. Serve a página, as salas e a sinalização WebRTC, e gera credenciais temporárias do coturn. O vídeo nunca passa por ele.
+- **`screenshare -server`**: o site em si. Serve a página, as salas e a sinalização WebRTC, e tem um relay TURN embutido. O vídeo só passa pelo relay quando a conexão direta entre os navegadores falha.
 
 ## Usar
 
@@ -47,14 +47,23 @@ Opções: `-no-browser` (não abre o navegador) e `-control-dry-run` (só regist
 docker compose up -d --build
 ```
 
-Veja o [compose.yaml](compose.yaml):
+Veja o [compose.yaml](compose.yaml). O servidor já traz um **relay TURN embutido**, então não precisa de coturn. Quando a conexão direta entre os navegadores falha, o vídeo passa por ele.
 
-- `TURN_URLS`: URLs do coturn, separadas por vírgula.
-- `TURN_SECRET`: o `--static-auth-secret` do coturn.
+| Variável | Padrão | Para quê |
+|---|---|---|
+| `ADDR` | `:8080` | Porta do site. |
+| `TURN_PUBLIC_IP` | vazio | IP público do roteador. Preenchido, liga o TURN embutido. |
+| `TURN_SECRET` | aleatório | Segredo das credenciais, no mesmo esquema do `use-auth-secret` do coturn. Outros apps, como o WebSpeak3, podem usar este relay com o mesmo segredo. |
+| `TURN_PORT` | `3478` | Porta TURN (UDP e TCP). |
+| `TURN_RELAY_PORTS` | `49152-65535` | Faixa UDP do relay. |
+| `TURN_RELAY_BIND` | todas | IP local onde o relay escuta, por exemplo o IP da LAN do servidor. |
+| `TURN_ALLOW_PEERS` | vazio | Faixas privadas que o relay pode alcançar, por exemplo `10.0.0.0/24`, para quem está na mesma rede do servidor. As demais faixas privadas, loopback e multicast são bloqueadas. |
+| `TURN_REALM` | `screenshare` | Realm do TURN. |
+| `TURN_URLS` | automático | Use para apontar para outro TURN, como um coturn. Vazio com o TURN embutido: `turn:<TURN_PUBLIC_IP>:<TURN_PORT>` em UDP e TCP. |
 
-Sem TURN, a conexão só usa STUN e pode falhar atrás de NAT restrito.
+O compose usa `network_mode: host` por causa da faixa UDP. No roteador, encaminhe `TURN_PORT` (TCP e UDP) e a faixa `TURN_RELAY_PORTS` (UDP) para o servidor.
 
-Coloque o site atrás de um proxy HTTPS que repasse WebSocket em `/ws`. Navegadores só compartilham tela em `https://` ou localhost.
+Coloque o site atrás de um proxy HTTPS que repasse WebSocket em `/ws`, apontando para `<IP do servidor>:<porta do ADDR>`. Navegadores só compartilham tela em `https://` ou localhost.
 
 ## Desenvolver
 

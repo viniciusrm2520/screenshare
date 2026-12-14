@@ -1,15 +1,36 @@
-# ScreenShare site next to an existing coturn (use-auth-secret).
-# Put it behind your HTTPS reverse proxy: browsers only share screens on
+# ScreenShare with its built-in TURN relay (no coturn needed).
+#
+# network_mode: host, because the relay uses a large UDP port range that
+# Docker port mapping handles badly. Your HTTPS reverse proxy then reaches
+# the site at <server LAN IP>:<ADDR port>. Browsers only share screens on
 # https:// pages (or localhost).
+#
+# On the router, forward to this server:
+#   3478 TCP+UDP and the TURN_RELAY_PORTS range (UDP).
 services:
   screenshare:
-    build: .
+    build:
+      context: https://github.com/viniciusrm2520/screenshare.git#main
+    image: screenshare:latest
+    pull_policy: build
     container_name: screenshare
     restart: unless-stopped
-    ports:
-      - "8080:8080"
+    network_mode: host
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
-      # Comma-separated. Same host/port your coturn listens on.
-      TURN_URLS: "turn:turn.example.com:3478?transport=udp,turn:turn.example.com:3478?transport=tcp"
-      # coturn's --static-auth-secret.
+      # Port of the site on the host.
+      ADDR: ":8095"
+      # Router's public IP (or a DNS name that is NOT behind a CDN proxy).
+      TURN_PUBLIC_IP: "203.0.113.10"
+      # Share it with other apps that use this relay (coturn REST scheme).
+      # Generate with: openssl rand -hex 32
       TURN_SECRET: "TROQUE_PELO_SEU_SEGREDO"
+      # Optional:
+      # TURN_PORT: "3478"
+      # TURN_RELAY_PORTS: "49152-65535"
+      # TURN_RELAY_BIND: "10.0.0.100"       # server LAN IP
+      # TURN_ALLOW_PEERS: "10.0.0.0/24"     # your LAN, for people at home
+      # TURN_REALM: "screenshare"

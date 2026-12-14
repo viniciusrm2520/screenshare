@@ -10,16 +10,20 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
 	"io/fs"
 	"log"
+	"net"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -43,7 +47,7 @@ type fileConfig struct {
 
 func main() {
 	serverMode := flag.Bool("server", false, "run the site (page + rooms + signaling) instead of the tray app")
-	addr := flag.String("addr", ":8080", "listen address in -server mode")
+	addr := flag.String("addr", envOr("ADDR", ":8080"), "listen address in -server mode (env ADDR)")
 	dryRun := flag.Bool("control-dry-run", false, "print remote-control input instead of performing it")
 	noBrowser := flag.Bool("no-browser", false, "don't open the browser on start")
 	flag.Parse()
@@ -53,14 +57,7 @@ func main() {
 	defer stop()
 
 	if *serverMode {
-		cfg := server.Config{Addr: *addr, Web: web, TurnSecret: os.Getenv("TURN_SECRET")}
-		for _, u := range strings.Split(os.Getenv("TURN_URLS"), ",") {
-			if u = strings.TrimSpace(u); u != "" {
-				cfg.TurnURLs = append(cfg.TurnURLs, u)
-			}
-		}
-		log.Printf("ScreenShare %s server (TURN: %d url(s))", version, len(cfg.TurnURLs))
-		if err := server.Run(ctx, cfg); err != nil {
+		if err := runServer(ctx, web, *addr); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -134,4 +131,80 @@ func setupLog(dir string) {
 		return
 	}
 	log.SetOutput(io.MultiWriter(f, os.Stderr))
+}
+
+func envOr(key, def string) string {
+	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+		return v
+	}
+	return def
+}
+
+func splitList(s string) []string {
+	var out []string
+	for _, v := range strings.Split(s, ",") {
+		if v = strings.TrimSpace(v); v != "" {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// runServer is -server mode: the site, plus the built-in TURN relay when
+// TURN_PUBLIC_IP is set.
+func runServer(ctx context.Context, web fs.FS, addr string) error {
+	cfg := server.Config{Addr: addr, Web: web, TurnSecret: os.Getenv("TURN_SECRET"), TurnURLs: splitList(os.Getenv("TURN_URLS"))}
+	if public := strings.TrimSpace(os.Getenv("TURN_PUBLIC_IP")); public != "" {
+		tc, err := turnConfig(public, cfg.TurnSecret)
+		if err != nil {
+			return err
+		}
+		cfg.TurnSecret = tc.Secret
+		if len(cfg.TurnURLs) == 0 {
+			cfg.TurnURLs = tc.URLs()
+		}
+		go func() {
+			if err := server.RunTURN(ctx, tc); err != nil {
+				log.Fatal(err)
+			}
+		}()
+	}
+	log.Printf("ScreenShare %s server (TURN: %s)", version, strings.Join(cfg.TurnURLs, ", "))
+	return server.Run(ctx, cfg)
+}
+
+func turnConfig(public, secret string) (server.TurnConfig, error) {
+	tc := server.TurnConfig{Realm: envOr("TURN_REALM", "screenshare"), Secret: secret, RelayBind: os.Getenv("TURN_RELAY_BIND")}
+	ip := net.ParseIP(public)
+	if ip == nil {
+		ips, err := net.LookupIP(public)
+		if err != nil || len(ips) == 0 {
+			return tc, fmt.Errorf("TURN_PUBLIC_IP: can't resolve %q", public)
+		}
+		ip = ips[0]
+	}
+	tc.PublicIP = ip
+	port, err := strconv.Atoi(envOr("TURN_PORT", "3478"))
+	if err != nil || port < 1 || port > 65535 {
+		return tc, fmt.Errorf("TURN_PORT: invalid")
+	}
+	tc.Port = port
+	lo, hi, ok := strings.Cut(envOr("TURN_RELAY_PORTS", "49152-65535"), "-")
+	min, err1 := strconv.Atoi(strings.TrimSpace(lo))
+	max, err2 := strconv.Atoi(strings.TrimSpace(hi))
+	if !ok || err1 != nil || err2 != nil || min < 1024 || max > 65535 || min > max {
+		return tc, fmt.Errorf("TURN_RELAY_PORTS: want e.g. 49152-65535")
+	}
+	tc.MinPort, tc.MaxPort = uint16(min), uint16(max)
+	if tc.AllowPeers, err = server.ParseCIDRs(splitList(os.Getenv("TURN_ALLOW_PEERS"))); err != nil {
+		return tc, fmt.Errorf("TURN_ALLOW_PEERS: %w", err)
+	}
+	if tc.Secret == "" {
+		// Only this server hands out credentials, so a fresh one per start works.
+		b := make([]byte, 32)
+		rand.Read(b)
+		tc.Secret = hex.EncodeToString(b)
+		log.Printf("turn: TURN_SECRET not set, using a random one (other apps can't share this relay)")
+	}
+	return tc, nil
 }
