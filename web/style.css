@@ -102,6 +102,10 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
   background: rgba(10, 14, 22, 0.75); border-color: rgba(255, 255, 255, 0.15);
 }
 .tools button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.tools .icon {
+  width: 18px; height: 18px;
+  fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
 .control-badge {
   position: absolute; top: 10px; left: 50%; transform: translateX(-50%);
   background: #c62828; color: #fff; font-size: 12px; font-weight: 600; padding: 3px 12px; border-radius: 999px;

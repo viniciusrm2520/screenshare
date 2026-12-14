@@ -792,11 +792,16 @@ function captureInput() {
 
 // ---------- stage tools ----------
 
+// Line icons of the live toolbar (same drawings as WebSpeak3's stream bar).
+const SOUND_ON = "M11 5L6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13";
+const SOUND_OFF = "M11 5L6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6";
 $("tool-sound").onclick = () => {
   const v = $("remote");
   v.muted = !v.muted;
-  $("tool-sound").textContent = v.muted ? "🔇" : "🔊";
-  $("tool-sound").title = v.muted ? "Ativar som" : "Silenciar";
+  const sound = $("tool-sound");
+  sound.querySelector("path").setAttribute("d", v.muted ? SOUND_OFF : SOUND_ON);
+  sound.title = v.muted ? "Ativar som" : "Silenciar";
+  sound.setAttribute("aria-label", sound.title);
 };
 $("tool-full").onclick = () => {
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
