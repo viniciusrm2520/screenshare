@@ -144,6 +144,9 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .dialog label { display: grid; gap: 6px; color: var(--muted); }
 .dialog label.check { display: flex; align-items: center; gap: 8px; color: var(--text); }
 .dialog label.check input { width: auto; }
+.advanced { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.advanced[hidden] { display: none; }
+.advanced p { grid-column: 1 / -1; }
 .dialog p { margin: 0; }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .helper-ok { color: #5eead4; }

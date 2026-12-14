@@ -18,6 +18,51 @@ const QUALITY = {
   text: { height: 0, fps: 5, kbps: 3000, hint: "detail" },
 };
 
+// Bitrate for a capture: 4.5 Mbps at 1080p30, scaled by pixels and (less
+// than linearly) by frame rate, within what WebRTC encoders handle well.
+function autoKbps(width, height, fps) {
+  const px = (width * height) / (1920 * 1080);
+  const kbps = 4500 * px * Math.pow(fps / 30, 0.7);
+  return Math.round(Math.min(40000, Math.max(300, kbps)) / 100) * 100;
+}
+
+// The share dialog: presets, or "Avançado" with each setting on its own.
+// The last choice is kept for next time.
+const SHARE_FIELDS = ["share-quality", "adv-res", "adv-fps", "adv-kbps", "adv-hint"];
+
+function loadShareChoice() {
+  let saved = {};
+  try {
+    saved = JSON.parse(localStorage.getItem("ss:share") ?? "{}");
+  } catch {}
+  for (const id of SHARE_FIELDS) {
+    const el = $(id);
+    if (saved[id] != null && [...el.options].some((o) => o.value === saved[id])) el.value = saved[id];
+  }
+  $("share-advanced").hidden = $("share-quality").value !== "advanced";
+}
+
+function saveShareChoice() {
+  const out = {};
+  for (const id of SHARE_FIELDS) out[id] = $(id).value;
+  localStorage.setItem("ss:share", JSON.stringify(out));
+}
+
+$("share-quality").onchange = () => {
+  $("share-advanced").hidden = $("share-quality").value !== "advanced";
+};
+
+function chosenQuality() {
+  const v = $("share-quality").value;
+  if (v !== "advanced") return QUALITY[v] ?? QUALITY[1080];
+  return {
+    height: Number($("adv-res").value),
+    fps: Number($("adv-fps").value),
+    kbps: Number($("adv-kbps").value), // 0: automatic, set once the size is known
+    hint: $("adv-hint").value,
+  };
+}
+
 const state = {
   ws: null,
   me: null,
@@ -271,6 +316,7 @@ $("share-btn").onclick = () => {
   }
   connectHelper();
   updateHelperStatus();
+  loadShareChoice();
   $("share-dialog").showModal();
 };
 
@@ -279,11 +325,12 @@ $("share-dialog").addEventListener("close", () => {
 });
 
 async function startShare() {
-  const q = QUALITY[$("share-quality").value] ?? QUALITY[1080];
+  saveShareChoice();
+  const q = { ...chosenQuality() };
   state.opts = { pointers: $("share-pointers").checked, control: $("share-control").checked };
   const video = {};
-  if (q.height) video.height = { ideal: q.height };
-  if (q.fps) video.frameRate = { ideal: q.fps };
+  if (q.height) video.height = { ideal: q.height, max: q.height };
+  if (q.fps) video.frameRate = { ideal: q.fps, max: q.fps };
   let media;
   try {
     media = await navigator.mediaDevices.getDisplayMedia({ video, audio: $("share-audio").checked });
@@ -292,6 +339,11 @@ async function startShare() {
     return;
   }
   for (const t of media.getVideoTracks()) t.contentHint = q.hint;
+  const got = media.getVideoTracks()[0]?.getSettings() ?? {};
+  if (!q.kbps) q.kbps = autoKbps(got.width || 1920, got.height || 1080, got.frameRate || q.fps || 30);
+  $("share-info").textContent = got.width
+    ? ` · ${got.width}×${got.height} · ${Math.round(got.frameRate || q.fps)} fps · ${(q.kbps / 1000).toLocaleString("pt-BR")} Mbps`
+    : "";
   for (const t of media.getTracks()) t.onended = () => stopShare();
   state.media = media;
   state.quality = q;
