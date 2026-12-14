@@ -105,6 +105,10 @@ func securityHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Permissions-Policy", "display-capture=(self)")
+		// The page, script and style change together on each release: make
+		// browsers (and proxies) check, so a stale style.css never pairs with
+		// a newer page.
+		w.Header().Set("Cache-Control", "no-cache")
 		next.ServeHTTP(w, r)
 	})
 }
