@@ -32,12 +32,41 @@ Tudo vem em um executável Go.
    - `site` vazio: o site roda nesta máquina em `http://localhost:8090`. Serve para testar, mas só acessível neste PC.
    - `site` preenchido (ex. `"https://tela.seudominio.com"`): abre o site hospedado.
 
+   Para trocar sem editar o arquivo, use **Alterar URL do site…** na bandeja. A janela mostra a URL atual, e vazio volta para o site local. A mudança é salva no `screenshare.json` e vale na hora, sem reiniciar.
+
 2. Entre numa sala, clique em **Compartilhar tela** e escolha uma **tela inteira**. O controle remoto só funciona com tela inteira.
 3. Mande o link (**Copiar link**). Quem entrar clica em **Assistir**.
 
 O controle remoto sempre pede a sua permissão. Uma faixa vermelha mostra quem está controlando. Para parar, aperte **Esc** no seu teclado ou clique em **Parar controle**.
 
-Menu da bandeja: **Abrir ScreenShare**, status do helper e **Sair**. O log fica em `screenshare.log`, ao lado do exe.
+Menu da bandeja: **Abrir ScreenShare**, **Alterar URL do site…**, status do helper, **Modo Servidor**, status do servidor e **Sair**. O log fica em `screenshare.log`, ao lado do exe.
+
+### Modo Servidor
+
+Com **Modo Servidor** marcado, o próprio exe hospeda o site e o relay TURN, como o `-server` faz no Docker. Ele escuta em todas as interfaces, então um proxy HTTPS ou outras máquinas conseguem chegar nele. O estado do botão fica salvo em `screenshare.json` (`"serverMode"`) e volta igual na próxima vez que o exe abrir.
+
+As configurações ficam em `"server"`, com os mesmos significados das variáveis da tabela abaixo:
+
+```json
+{
+  "site": "https://tela.seudominio.com",
+  "localPort": 8090,
+  "serverMode": true,
+  "server": {
+    "addr": ":8080",
+    "turnPublicIP": "203.0.113.10",
+    "turnSecret": "...",
+    "turnPort": "",
+    "turnRelayPorts": "",
+    "turnRelayBind": "",
+    "turnAllowPeers": "",
+    "turnRealm": "",
+    "turnURLs": ""
+  }
+}
+```
+
+Um campo vazio usa a variável de ambiente correspondente e, se ela também estiver vazia, o padrão. Sem `turnPublicIP`, o servidor sobe sem TURN. Depois de editar o arquivo, desmarque e marque **Modo Servidor** de novo para aplicar as mudanças. Na primeira vez o Windows pergunta se libera o exe no firewall.
 
 Opções: `-no-browser` (não abre o navegador) e `-control-dry-run` (só registra a entrada do controle, sem executar).
 
@@ -61,9 +90,9 @@ Veja o [compose.yaml](compose.yaml). O servidor já traz um **relay TURN embutid
 | `TURN_REALM` | `screenshare` | Realm do TURN. |
 | `TURN_URLS` | automático | Use para apontar para outro TURN, como um coturn. Vazio com o TURN embutido: `turn:<TURN_PUBLIC_IP>:<TURN_PORT>` em UDP e TCP. |
 
-O compose usa `network_mode: host` por causa da faixa UDP. No roteador, encaminhe `TURN_PORT` (TCP e UDP) e a faixa `TURN_RELAY_PORTS` (UDP) para o servidor.
+O compose coloca o container na rede externa `proxy` (crie uma vez com `docker network create proxy`). Aponte o proxy HTTPS para `http://screenshare:8080` e ative WebSocket, porque a sinalização passa por `/ws`. Navegadores só compartilham tela em `https://` ou localhost.
 
-Coloque o site atrás de um proxy HTTPS que repasse WebSocket em `/ws`, apontando para `<IP do servidor>:<porta do ADDR>`. Navegadores só compartilham tela em `https://` ou localhost.
+As portas do TURN são publicadas no host: no roteador, encaminhe `TURN_PORT` (TCP e UDP) e a faixa `TURN_RELAY_PORTS` (UDP) para o IP da LAN do servidor. A faixa do compose é pequena (`49160-49200`), porque o Docker mapeia uma porta por vez; ela precisa ser igual em `TURN_RELAY_PORTS` e em `ports`. Nesse modo não use `TURN_RELAY_BIND`. Para a faixa inteira, troque `networks`/`ports` por `network_mode: host` e aponte o proxy para `<IP do servidor>:<porta do ADDR>`.
 
 ## Desenvolver
 

@@ -1,5 +1,5 @@
 // Package tray puts ScreenShare in the notification area: open the site,
-// see whether the helper is serving pages, quit.
+// see whether the helper is serving pages, turn Modo Servidor on/off, quit.
 package tray
 
 import (
@@ -20,11 +20,19 @@ import (
 
 // Options for Run.
 type Options struct {
-	SiteURL string
-	Status  *helper.Status
+	// The site to open; read each time, since it can change.
+	SiteURL func() string
+	// "Alterar URL do site…": shows the dialog, saves, applies. Blocks.
+	OnChangeSite func()
+	Status       *helper.Status
 	// Called once the tray is up (start servers, open the browser...).
 	OnReady func()
 	OnQuit  func()
+	// Modo Servidor checkbox: its saved state, called with the new state
+	// on each click, and a status line polled every 2 s.
+	ServerMode   bool
+	OnServerMode func(on bool)
+	ServerStatus func() string
 }
 
 // Run blocks until the user quits from the tray menu.
@@ -39,23 +47,62 @@ func Run(o Options) {
 func onReady(o Options) {
 	systray.SetIcon(Icon())
 	systray.SetTitle("ScreenShare")
-	systray.SetTooltip("ScreenShare – " + o.SiteURL)
+	systray.SetTooltip("ScreenShare – " + o.SiteURL())
 
 	open := systray.AddMenuItem("Abrir ScreenShare", "Abre o site no navegador")
+	changeSite := systray.AddMenuItem("Alterar URL do site…", "Muda o site que o ScreenShare abre")
+	if o.OnChangeSite == nil {
+		changeSite.Hide()
+	}
 	systray.AddSeparator()
 	status := systray.AddMenuItem("Helper: iniciando…", "")
 	status.Disable()
+	systray.AddSeparator()
+	server := systray.AddMenuItemCheckbox("Modo Servidor", "Hospeda o site e o relay TURN neste computador", o.ServerMode)
+	serverStatus := systray.AddMenuItem("", "")
+	serverStatus.Disable()
+	if o.ServerStatus == nil {
+		serverStatus.Hide()
+	} else {
+		serverStatus.SetTitle(o.ServerStatus())
+	}
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Sair", "Fecha o ScreenShare")
 
 	if o.OnReady != nil {
 		go o.OnReady()
 	}
+	// One worker, so the server follows the clicks in order.
+	serverClicks := make(chan bool, 16)
+	var changing atomic.Bool
+	go func() {
+		for on := range serverClicks {
+			if o.OnServerMode != nil {
+				o.OnServerMode(on)
+			}
+		}
+	}()
 	go func() {
 		for {
 			select {
 			case <-open.ClickedCh:
-				OpenBrowser(o.SiteURL)
+				OpenBrowser(o.SiteURL())
+			case <-changeSite.ClickedCh:
+				// One dialog at a time; clicks while it's open are dropped.
+				if changing.CompareAndSwap(false, true) {
+					go func() {
+						defer changing.Store(false)
+						o.OnChangeSite()
+						systray.SetTooltip("ScreenShare – " + o.SiteURL())
+					}()
+				}
+			case <-server.ClickedCh:
+				if server.Checked() {
+					server.Uncheck()
+				} else {
+					server.Check()
+				}
+				serverClicks <- server.Checked()
 			case <-quit.ClickedCh:
 				systray.Quit()
 				return
@@ -64,6 +111,9 @@ func onReady(o Options) {
 	}()
 	go func() {
 		for range time.Tick(2 * time.Second) {
+			if o.ServerStatus != nil {
+				serverStatus.SetTitle(o.ServerStatus())
+			}
 			st := o.Status
 			if st == nil {
 				continue

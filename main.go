@@ -4,7 +4,9 @@
 // One binary, two modes:
 //
 //	screenshare            tray app: runs the local helper and opens the site
-//	                       (the one in screenshare.json, or a local server)
+//	                       (the one in screenshare.json, or a local server);
+//	                       with Modo Servidor on it also hosts the site and
+//	                       the TURN relay, like -server
 //	screenshare -server    the site itself: page + rooms + signaling (Docker)
 package main
 
@@ -20,11 +22,14 @@ import (
 	"io/fs"
 	"log"
 	"net"
+	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"screenshare/helper"
@@ -43,6 +48,35 @@ type fileConfig struct {
 	// server on LocalPort serves the site from this computer.
 	Site      string `json:"site"`
 	LocalPort int    `json:"localPort"`
+	// Modo Servidor, the tray checkbox: saved on each click.
+	ServerMode bool           `json:"serverMode"`
+	Server     serverSettings `json:"server"`
+}
+
+// serverSettings of Modo Servidor: the -server env vars (see README), as
+// JSON. An empty field falls back to its env var, then to the default.
+type serverSettings struct {
+	Addr           string `json:"addr"`
+	TurnPublicIP   string `json:"turnPublicIP"`
+	TurnSecret     string `json:"turnSecret"`
+	TurnPort       string `json:"turnPort"`
+	TurnRelayPorts string `json:"turnRelayPorts"`
+	TurnRelayBind  string `json:"turnRelayBind"`
+	TurnAllowPeers string `json:"turnAllowPeers"`
+	TurnRealm      string `json:"turnRealm"`
+	TurnURLs       string `json:"turnURLs"`
+}
+
+func (s serverSettings) get(key string) string {
+	v := map[string]string{
+		"ADDR": s.Addr, "TURN_PUBLIC_IP": s.TurnPublicIP, "TURN_SECRET": s.TurnSecret,
+		"TURN_PORT": s.TurnPort, "TURN_RELAY_PORTS": s.TurnRelayPorts, "TURN_RELAY_BIND": s.TurnRelayBind,
+		"TURN_ALLOW_PEERS": s.TurnAllowPeers, "TURN_REALM": s.TurnRealm, "TURN_URLS": s.TurnURLs,
+	}[key]
+	if v = strings.TrimSpace(v); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv(key))
 }
 
 func main() {
@@ -57,7 +91,13 @@ func main() {
 	defer stop()
 
 	if *serverMode {
-		if err := runServer(ctx, web, *addr); err != nil {
+		get := func(key string) string {
+			if key == "ADDR" {
+				return *addr
+			}
+			return strings.TrimSpace(os.Getenv(key))
+		}
+		if err := runServer(ctx, web, get); err != nil {
 			log.Fatal(err)
 		}
 		return
@@ -68,60 +108,221 @@ func main() {
 		exeDir = filepath.Dir(exe)
 	}
 	setupLog(exeDir)
-	fc := loadConfig(exeDir)
-	site := strings.TrimRight(fc.Site, "/")
-	local := site == ""
-	if local {
-		if fc.LocalPort == 0 {
-			fc.LocalPort = 8090
-		}
-		site = fmt.Sprintf("http://localhost:%d", fc.LocalPort)
-	}
-	log.Printf("ScreenShare %s – site %s", version, site)
+	fc, _ := loadConfig(exeDir)
+	log.Printf("ScreenShare %s", version)
 
 	st := &helper.Status{}
 	ctx, cancel := context.WithCancel(ctx)
+	srv := &serverCtl{ctx: ctx, web: web}
+	srv.setStatus("Servidor: desligado")
+	sites := &siteCtl{ctx: ctx, web: web}
+	sites.set(fc.Site, fc.LocalPort)
+	var saveMu sync.Mutex
 	tray.Run(tray.Options{
-		SiteURL: site,
-		Status:  st,
+		SiteURL: sites.get,
+		OnChangeSite: func() {
+			saveMu.Lock()
+			cur, err := loadConfig(exeDir)
+			saveMu.Unlock()
+			if err != nil {
+				tray.PromptText("ScreenShare", "O screenshare.json tem um erro e não pode ser salvo. Corrija o arquivo e tente de novo.", err.Error(), "")
+				return
+			}
+			label := fmt.Sprintf("URL do site, por exemplo https://tela.seudominio.com\nDeixe vazio para usar o site local (http://localhost:%d).", or0(cur.LocalPort, 8090))
+			value, errText := cur.Site, ""
+			for {
+				v, ok := tray.PromptText("ScreenShare – URL do site", label, value, errText)
+				if !ok {
+					return
+				}
+				site, err := cleanSite(v)
+				if err == nil {
+					value = site
+					break
+				}
+				value, errText = v, err.Error()
+			}
+			saveMu.Lock()
+			if cur, err = loadConfig(exeDir); err == nil {
+				cur.Site = value
+				err = saveConfig(exeDir, cur)
+			}
+			saveMu.Unlock()
+			if err != nil {
+				log.Printf("screenshare.json: not saved: %v", err)
+				return
+			}
+			sites.set(cur.Site, cur.LocalPort)
+		},
+		Status:       st,
+		ServerMode:   fc.ServerMode,
+		ServerStatus: srv.getStatus,
+		OnServerMode: func(on bool) {
+			// Re-read the file, so edits to "server" apply on the next click.
+			saveMu.Lock()
+			cur, err := loadConfig(exeDir)
+			if err == nil {
+				cur.ServerMode = on
+				err = saveConfig(exeDir, cur)
+			}
+			saveMu.Unlock()
+			if err != nil {
+				log.Printf("screenshare.json: not saved: %v", err)
+			}
+			srv.set(on, cur.Server)
+		},
 		OnReady: func() {
-			if local {
-				go func() {
-					cfg := server.Config{Addr: fmt.Sprintf("127.0.0.1:%d", fc.LocalPort), Web: web}
-					if err := server.Run(ctx, cfg); err != nil {
-						log.Printf("local server: %v", err)
-					}
-				}()
+			if fc.ServerMode {
+				srv.set(true, fc.Server)
 			}
 			go func() {
-				err := helper.Run(ctx, helper.Options{Version: version, Origins: []string{site}, DryRun: *dryRun}, st)
+				more := func() []string { return []string{sites.get()} }
+				err := helper.Run(ctx, helper.Options{Version: version, MoreOrigins: more, DryRun: *dryRun}, st)
 				if err != nil {
 					log.Printf("%v", err)
 				}
 			}()
 			if !*noBrowser {
 				time.Sleep(300 * time.Millisecond)
-				tray.OpenBrowser(site)
+				tray.OpenBrowser(sites.get())
 			}
 		},
 		OnQuit: cancel,
 	})
 }
 
-func loadConfig(dir string) fileConfig {
+// loadConfig reads screenshare.json. The error is a file that doesn't
+// parse: saving over it would lose what the user wrote.
+func loadConfig(dir string) (fileConfig, error) {
 	var fc fileConfig
-	path := filepath.Join(dir, "screenshare.json")
-	b, err := os.ReadFile(path)
+	b, err := os.ReadFile(filepath.Join(dir, "screenshare.json"))
 	if err != nil {
 		// First run: leave a template to fill in.
-		tmpl, _ := json.MarshalIndent(fileConfig{Site: "", LocalPort: 8090}, "", "  ")
-		os.WriteFile(path, append(tmpl, '\n'), 0o644)
-		return fc
+		tmpl := fileConfig{LocalPort: 8090, Server: serverSettings{Addr: ":8080"}}
+		saveConfig(dir, tmpl)
+		return tmpl, nil
 	}
 	if err := json.Unmarshal(b, &fc); err != nil {
 		log.Printf("screenshare.json: %v", err)
+		return fc, err
 	}
-	return fc
+	return fc, nil
+}
+
+func saveConfig(dir string, fc fileConfig) error {
+	b, _ := json.MarshalIndent(fc, "", "  ")
+	return os.WriteFile(filepath.Join(dir, "screenshare.json"), append(b, '\n'), 0o644)
+}
+
+// cleanSite checks a site typed in the tray dialog and keeps only its
+// origin, which is what the helper compares. Empty means the local site.
+func cleanSite(v string) (string, error) {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return "", nil
+	}
+	if !strings.Contains(v, "://") {
+		v = "https://" + v
+	}
+	u, err := url.Parse(v)
+	if err != nil || u.Hostname() == "" || strings.ContainsAny(u.Host, " \t") {
+		return "", fmt.Errorf("URL inválida")
+	}
+	if u.Scheme != "https" && u.Scheme != "http" {
+		return "", fmt.Errorf("use https:// ou http://")
+	}
+	return u.Scheme + "://" + strings.ToLower(u.Host), nil
+}
+
+func or0(v, def int) int {
+	if v != 0 {
+		return v
+	}
+	return def
+}
+
+// siteCtl is the site the tray opens and the helper trusts. With no site
+// configured it also runs the local one on localhost.
+type siteCtl struct {
+	ctx    context.Context
+	web    fs.FS
+	mu     sync.Mutex
+	url    atomic.Value // string
+	cancel context.CancelFunc
+	done   chan struct{}
+}
+
+func (c *siteCtl) get() string { return c.url.Load().(string) }
+
+func (c *siteCtl) set(site string, localPort int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cancel != nil {
+		c.cancel()
+		<-c.done
+		c.cancel = nil
+	}
+	site = strings.TrimRight(strings.TrimSpace(site), "/")
+	if site == "" {
+		addr := fmt.Sprintf("127.0.0.1:%d", or0(localPort, 8090))
+		site = "http://localhost:" + addr[strings.LastIndex(addr, ":")+1:]
+		ctx, cancel := context.WithCancel(c.ctx)
+		done := make(chan struct{})
+		c.cancel, c.done = cancel, done
+		go func() {
+			defer close(done)
+			if err := server.Run(ctx, server.Config{Addr: addr, Web: c.web}); err != nil {
+				log.Printf("local server: %v", err)
+			}
+		}()
+	}
+	c.url.Store(site)
+	log.Printf("site: %s", site)
+}
+
+// serverCtl starts and stops Modo Servidor from the tray.
+type serverCtl struct {
+	ctx    context.Context
+	web    fs.FS
+	mu     sync.Mutex
+	cancel context.CancelFunc
+	done   chan struct{}
+	status atomic.Value // string
+}
+
+func (c *serverCtl) setStatus(s string) { c.status.Store(s) }
+func (c *serverCtl) getStatus() string  { return c.status.Load().(string) }
+
+// set stops the running server, if any, and starts it again when on.
+func (c *serverCtl) set(on bool, s serverSettings) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.cancel != nil {
+		c.cancel()
+		<-c.done // ports free before starting again
+		c.cancel = nil
+	}
+	if !on {
+		log.Printf("Modo Servidor: off")
+		c.setStatus("Servidor: desligado")
+		return
+	}
+	ctx, cancel := context.WithCancel(c.ctx)
+	done := make(chan struct{})
+	c.cancel, c.done = cancel, done
+	addr := or(s.get("ADDR"), ":8080")
+	turn := "com TURN"
+	if s.get("TURN_PUBLIC_IP") == "" {
+		turn = "sem TURN"
+	}
+	c.setStatus(fmt.Sprintf("Servidor: ligado em %s (%s)", addr, turn))
+	go func() {
+		defer close(done)
+		if err := runServer(ctx, c.web, s.get); err != nil && ctx.Err() == nil {
+			log.Printf("Modo Servidor: %v", err)
+			c.setStatus("Servidor: erro – " + err.Error())
+		}
+	}()
 }
 
 // The tray build has no console: log to screenshare.log next to the exe.
@@ -134,7 +335,11 @@ func setupLog(dir string) {
 }
 
 func envOr(key, def string) string {
-	if v := strings.TrimSpace(os.Getenv(key)); v != "" {
+	return or(strings.TrimSpace(os.Getenv(key)), def)
+}
+
+func or(v, def string) string {
+	if v != "" {
 		return v
 	}
 	return def
@@ -150,12 +355,17 @@ func splitList(s string) []string {
 	return out
 }
 
-// runServer is -server mode: the site, plus the built-in TURN relay when
-// TURN_PUBLIC_IP is set.
-func runServer(ctx context.Context, web fs.FS, addr string) error {
-	cfg := server.Config{Addr: addr, Web: web, TurnSecret: os.Getenv("TURN_SECRET"), TurnURLs: splitList(os.Getenv("TURN_URLS"))}
-	if public := strings.TrimSpace(os.Getenv("TURN_PUBLIC_IP")); public != "" {
-		tc, err := turnConfig(public, cfg.TurnSecret)
+// runServer is -server mode and Modo Servidor: the site, plus the built-in
+// TURN relay when TURN_PUBLIC_IP is set. get reads a setting by its env var
+// name. It returns once both have stopped: when ctx ends, or the first error.
+func runServer(ctx context.Context, web fs.FS, get func(string) string) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	cfg := server.Config{Addr: or(get("ADDR"), ":8080"), Web: web, TurnSecret: get("TURN_SECRET"), TurnURLs: splitList(get("TURN_URLS"))}
+	errc := make(chan error, 2)
+	running := 1
+	if public := get("TURN_PUBLIC_IP"); public != "" {
+		tc, err := turnConfig(public, cfg.TurnSecret, get)
 		if err != nil {
 			return err
 		}
@@ -163,18 +373,23 @@ func runServer(ctx context.Context, web fs.FS, addr string) error {
 		if len(cfg.TurnURLs) == 0 {
 			cfg.TurnURLs = tc.URLs()
 		}
-		go func() {
-			if err := server.RunTURN(ctx, tc); err != nil {
-				log.Fatal(err)
-			}
-		}()
+		running++
+		go func() { errc <- server.RunTURN(ctx, tc) }()
 	}
 	log.Printf("ScreenShare %s server (TURN: %s)", version, strings.Join(cfg.TurnURLs, ", "))
-	return server.Run(ctx, cfg)
+	go func() { errc <- server.Run(ctx, cfg) }()
+	err := <-errc
+	cancel()
+	for ; running > 1; running-- {
+		if e := <-errc; err == nil {
+			err = e
+		}
+	}
+	return err
 }
 
-func turnConfig(public, secret string) (server.TurnConfig, error) {
-	tc := server.TurnConfig{Realm: envOr("TURN_REALM", "screenshare"), Secret: secret, RelayBind: os.Getenv("TURN_RELAY_BIND")}
+func turnConfig(public, secret string, get func(string) string) (server.TurnConfig, error) {
+	tc := server.TurnConfig{Realm: or(get("TURN_REALM"), "screenshare"), Secret: secret, RelayBind: get("TURN_RELAY_BIND")}
 	ip := net.ParseIP(public)
 	if ip == nil {
 		ips, err := net.LookupIP(public)
@@ -184,19 +399,19 @@ func turnConfig(public, secret string) (server.TurnConfig, error) {
 		ip = ips[0]
 	}
 	tc.PublicIP = ip
-	port, err := strconv.Atoi(envOr("TURN_PORT", "3478"))
+	port, err := strconv.Atoi(or(get("TURN_PORT"), "3478"))
 	if err != nil || port < 1 || port > 65535 {
 		return tc, fmt.Errorf("TURN_PORT: invalid")
 	}
 	tc.Port = port
-	lo, hi, ok := strings.Cut(envOr("TURN_RELAY_PORTS", "49152-65535"), "-")
+	lo, hi, ok := strings.Cut(or(get("TURN_RELAY_PORTS"), "49152-65535"), "-")
 	min, err1 := strconv.Atoi(strings.TrimSpace(lo))
 	max, err2 := strconv.Atoi(strings.TrimSpace(hi))
 	if !ok || err1 != nil || err2 != nil || min < 1024 || max > 65535 || min > max {
 		return tc, fmt.Errorf("TURN_RELAY_PORTS: want e.g. 49152-65535")
 	}
 	tc.MinPort, tc.MaxPort = uint16(min), uint16(max)
-	if tc.AllowPeers, err = server.ParseCIDRs(splitList(os.Getenv("TURN_ALLOW_PEERS"))); err != nil {
+	if tc.AllowPeers, err = server.ParseCIDRs(splitList(get("TURN_ALLOW_PEERS"))); err != nil {
 		return tc, fmt.Errorf("TURN_ALLOW_PEERS: %w", err)
 	}
 	if tc.Secret == "" {

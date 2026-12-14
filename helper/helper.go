@@ -41,6 +41,9 @@ type Options struct {
 	Version string
 	// Origins allowed besides localhost, e.g. "https://tela.example.com".
 	Origins []string
+	// Read on each connection, besides Origins: for a site that can change
+	// while running.
+	MoreOrigins func() []string
 	// Print remote-control input instead of performing it (testing).
 	DryRun bool
 }
@@ -69,7 +72,15 @@ func Run(ctx context.Context, opts Options, st *Status) error {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
-		if !originAllowed(origin, allowed) {
+		ok := originAllowed(origin, allowed)
+		if !ok && opts.MoreOrigins != nil {
+			more := map[string]bool{}
+			for _, o := range opts.MoreOrigins() {
+				more[normalizeOrigin(o)] = true
+			}
+			ok = originAllowed(origin, more)
+		}
+		if !ok {
 			log.Printf("helper: refused page from %q", origin)
 			http.Error(w, "origin not allowed", http.StatusForbidden)
 			return
