@@ -37,7 +37,7 @@ import (
 	"screenshare/tray"
 )
 
-const version = "0.5.1"
+const version = "0.5.2"
 
 //go:embed web
 var webFiles embed.FS
