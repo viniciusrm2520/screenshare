@@ -1,49 +1,88 @@
+<div align="center">
+
+<img src="web/icon.svg" alt="" width="72" height="72">
+
 # ScreenShare
 
-Compartilhe a tela com amigos pelo navegador. Quem assiste pode:
+Compartilhe a tela com amigos direto no navegador, sem cadastro.<br>
+Quem assiste aponta, desenha e, se você deixar, controla o seu PC.
 
-- **apontar** na sua tela: a marcação aparece no seu monitor de verdade;
-- **controlar** seu mouse e teclado, se você permitir.
+**[Abrir o site](https://screenshare.viniciusrodrigues.dev.br)** · **[Baixar para Windows](https://github.com/viniciusrm2520/screenshare/releases/latest/download/screenshare.exe)** · [Versões](https://github.com/viniciusrm2520/screenshare/releases/latest)
 
-Tudo vem em um executável Go.
+</div>
 
-## Como funciona
+![Ana assiste à tela do Caio: desenhou uma seta e um círculo no gráfico, Bia aponta para uma barra, e o chat fica ao lado](docs/assistir.webp)
 
+## O que dá para fazer
+
+- **Transmitir** a tela com som, de 720p a qualidade personalizada (resolução, fps e bitrate).
+- **Apontar** e **desenhar** sobre a transmissão. As marcações aparecem no monitor de verdade de quem transmite.
+- **Controlar** o mouse e o teclado de quem transmite, sempre com permissão.
+- **Conversar** no chat da sala, com links e imagens coladas com `Ctrl+V`.
+- **Ligar e desligar** som, marcações, lousa, controle e chat durante a live.
+
+Para assistir, basta o navegador. Para transmitir também, mas alguns recursos precisam do `screenshare.exe` aberto no computador de quem transmite:
+
+| Quem transmite | Só o navegador | Com o `screenshare.exe` (Windows) |
+|---|:---:|:---:|
+| Tela e som | ✓ | ✓ |
+| Chat e imagens | ✓ | ✓ |
+| Marcações no seu monitor | | ✓ |
+| Lousa | | ✓ |
+| Controle remoto | | ✓ |
+| Chat por cima do seu monitor | | ✓ |
+
+## Começar
+
+1. Abra **[screenshare.viniciusrodrigues.dev.br](https://screenshare.viniciusrodrigues.dev.br)**, escolha um nome de sala e o seu nome.
+2. Para ter todos os recursos, baixe e abra o **[screenshare.exe](https://github.com/viniciusrm2520/screenshare/releases/latest/download/screenshare.exe)**. Ele fica na bandeja, e o site o encontra sozinho.
+3. Clique em **Compartilhar tela**, escolha as opções e selecione uma **tela inteira**.
+4. Mande o link com **Copiar link**. Quem entrar clica em **Assistir**.
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/entrar.webp" alt="Tela de entrada, com o nome da sala e o seu nome" width="400"></td>
+    <td align="center"><img src="docs/compartilhar.webp" alt="Janela de compartilhar, com a qualidade e as opções de som, marcações, lousa, controle remoto e chat" width="330"></td>
+  </tr>
+</table>
+
+As salas não têm senha: quem souber o nome entra. Para conversas reservadas, use um nome difícil de adivinhar.
+
+## Recursos
+
+### Marcações e lousa
+
+**Apontar** mostra um círculo com o seu nome, que some em 3 segundos. Na **lousa** (o lápis), os desenhos ficam até serem apagados: cada pessoa apaga os seus na lixeira, e quem transmite apaga todos em **Limpar lousa**. Com a tela inteira compartilhada, os dois aparecem também no monitor de quem transmite.
+
+### Controle remoto
+
+![Aviso para quem transmite: Ana pede para controlar seu mouse e teclado, com os botões Permitir e Recusar](docs/controle.webp)
+
+O controle sempre pede a sua permissão e só funciona com a tela inteira compartilhada. Uma faixa vermelha mostra quem está controlando. Para parar, aperte **Esc** no seu teclado ou clique em **Parar controle**.
+
+### Chat
+
+- **Histórico:** quem entra depois vê as últimas mensagens e, rolando para cima, as anteriores (até 1000 por sala).
+- **Imagens:** cole com `Ctrl+V` e aperte Enter. Clicar nela abre em tamanho grande.
+- **Duração:** tudo fica só na memória do servidor. Some 24 horas depois de a última pessoa sair, ou quando o servidor reinicia. As imagens têm um limite de 20 MB por sala; depois dele, saem as mais antigas.
+- **Na tela:** com **Mostrar o chat na minha tela e na transmissão**, as mensagens aparecem sobre o monitor de quem transmite, e assim no vídeo. Sem o exe, ou compartilhando só uma janela, elas aparecem só por cima do vídeo de quem assiste.
+
+## O programa da bandeja
+
+O menu tem **Abrir ScreenShare**, **Alterar URL do site…**, **Modo Servidor**, o status do helper e do servidor, e **Sair**. O log fica em `screenshare.log`, ao lado do exe.
+
+Na primeira execução ele cria um `screenshare.json`, também ao lado do exe:
+
+```json
+{ "site": "https://screenshare.viniciusrodrigues.dev.br", "localPort": 8090 }
 ```
- navegador (site)  ── WebRTC (vídeo, controle) ──  navegador (site)
-        │                                                 │
-   ws://127.0.0.1:37380                            /ws (sinalização)
-        │                                                 │
- screenshare.exe (bandeja)                     screenshare -server (Docker)
- marcações + controle remoto                   página + salas + TURN
-```
 
-- **`screenshare.exe`**: ao abrir, fica na bandeja e abre o site no navegador padrão. Ele roda o *helper* local, que desenha as marcações sobre a tela e executa o controle remoto. O helper só aceita páginas do site configurado e de localhost.
-- **`screenshare -server`**: o site em si. Serve a página, as salas e a sinalização WebRTC, e tem um relay TURN embutido. O vídeo só passa pelo relay quando a conexão direta entre os navegadores falha.
+- `site` com uma URL (ex. `"https://tela.seudominio.com"`): abre esse site. Vazio usa o padrão, `https://screenshare.viniciusrodrigues.dev.br`.
+- `site` igual a `"local"`: o site roda nesta máquina em `http://localhost:8090`. Serve para testar, mas só é acessível neste PC.
 
-## Usar
+Para trocar sem editar o arquivo, use **Alterar URL do site…**. A mudança é salva e vale na hora, sem reiniciar.
 
-1. Rode `screenshare.exe`. Na primeira execução ele cria um `screenshare.json` ao lado do exe:
-
-   ```json
-   { "site": "https://screenshare.viniciusrodrigues.dev.br", "localPort": 8090 }
-   ```
-
-   - `site` com uma URL (ex. `"https://tela.seudominio.com"`): abre esse site. Vazio usa o padrão, `https://screenshare.viniciusrodrigues.dev.br`.
-   - `site` igual a `"local"`: o site roda nesta máquina em `http://localhost:8090`. Serve para testar, mas só acessível neste PC.
-
-   Para trocar sem editar o arquivo, use **Alterar URL do site…** na bandeja. A janela mostra a URL atual, vazio volta para o site padrão e `local` usa o site deste PC. A mudança é salva no `screenshare.json` e vale na hora, sem reiniciar.
-
-2. Entre numa sala, clique em **Compartilhar tela** e escolha uma **tela inteira**. O controle remoto só funciona com tela inteira.
-3. Mande o link (**Copiar link**). Quem entrar clica em **Assistir**.
-
-Quem assiste pode **apontar** (um círculo que some em 3 segundos) ou usar a **lousa** (o lápis): os desenhos ficam até serem apagados. Cada pessoa apaga os seus na lixeira, e quem transmite apaga todos em **Limpar lousa**. A lousa só fica disponível com o exe aberto no computador de quem transmite. Com a tela inteira compartilhada, os dois aparecem também na sua tela real.
-
-O **chat** da sala fica embaixo, à esquerda. Quem entra depois vê as últimas mensagens e, rolando para cima, as anteriores (até 1000 por sala), que ficam só na memória do servidor. Elas somem 24 horas depois de a última pessoa sair, ou quando o servidor reinicia; até lá, quem entrar na sala com o mesmo nome vê o histórico. Para mandar uma **imagem**, cole com `Ctrl+V` e aperte Enter; clicar nela abre em tamanho grande. As imagens também ficam só na memória (até 20 MB por sala, depois saem as mais antigas). Quem transmite pode mostrar as mensagens também na própria tela, e assim no vídeo, com a opção **Mostrar o chat na minha tela e na transmissão** (na janela de compartilhar ou embaixo do preview). Sem o exe, ou compartilhando só uma janela, elas aparecem só por cima do vídeo de quem assiste.
-
-O controle remoto sempre pede a sua permissão. Uma faixa vermelha mostra quem está controlando. Para parar, aperte **Esc** no seu teclado ou clique em **Parar controle**.
-
-Menu da bandeja: **Abrir ScreenShare**, **Alterar URL do site…**, status do helper, **Modo Servidor**, status do servidor e **Sair**. O log fica em `screenshare.log`, ao lado do exe.
+Opções de linha de comando: `-no-browser` (não abre o navegador) e `-control-dry-run` (só registra a entrada do controle, sem executar).
 
 ### Modo Servidor
 
@@ -72,7 +111,19 @@ As configurações ficam em `"server"`, com os mesmos significados das variávei
 
 Um campo vazio usa a variável de ambiente correspondente e, se ela também estiver vazia, o padrão. Sem `turnPublicIP`, o servidor sobe sem TURN. Depois de editar o arquivo, desmarque e marque **Modo Servidor** de novo para aplicar as mudanças. Na primeira vez o Windows pergunta se libera o exe no firewall.
 
-Opções: `-no-browser` (não abre o navegador) e `-control-dry-run` (só registra a entrada do controle, sem executar).
+## Como funciona
+
+```
+ navegador (site)  ── WebRTC (vídeo, controle) ──  navegador (site)
+        │                                                 │
+   ws://127.0.0.1:37380                            /ws (sinalização)
+        │                                                 │
+ screenshare.exe (bandeja)                     screenshare -server (Docker)
+ marcações + controle remoto                   página + salas + TURN
+```
+
+- **`screenshare.exe`**: ao abrir, fica na bandeja e abre o site no navegador padrão. Ele roda o *helper* local, que desenha as marcações sobre a tela e executa o controle remoto. O helper só aceita páginas do site configurado e de localhost.
+- **`screenshare -server`**: o site em si. Serve a página, as salas e a sinalização WebRTC, e tem um relay TURN embutido. O vídeo só passa pelo relay quando a conexão direta entre os navegadores falha.
 
 ## Hospedar o site (Docker)
 
