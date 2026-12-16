@@ -92,7 +92,10 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .stage-wrap.mini { border-radius: 10px; aspect-ratio: 16 / 9; }
 .stage-wrap video { width: 100%; height: 100%; object-fit: contain; display: block; }
 .stage-wrap:fullscreen { border-radius: 0; }
-.stage-wrap.pointing video { cursor: crosshair; }
+/* The same arrow the click will leave (.ping-arrow); 7 4 is its tip. */
+.stage-wrap.pointing video {
+  cursor: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='34' height='34' viewBox='0 0 24 24' stroke-linecap='round' stroke-linejoin='round'><path d='M5 3l6 17 2.5-7.5L21 10z' fill='none' stroke='%23000' stroke-opacity='.55' stroke-width='4.5'/><path d='M5 3l6 17 2.5-7.5L21 10z' fill='%2314b8a6' fill-opacity='.35' stroke='%2314b8a6' stroke-width='2'/></svg>") 7 4, crosshair;
+}
 .stage-wrap.controlling { outline: 2px solid var(--danger); outline-offset: -2px; }
 .stage-wrap.controlling video { cursor: default; touch-action: none; }
 .stage-title {
@@ -117,16 +120,22 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 
 /* Pointers */
 .pings { position: absolute; pointer-events: none; }
-.ping { position: absolute; transform: translate(-50%, -50%); display: grid; justify-items: center; }
-.ping-dot {
-  width: 26px; height: 26px; border-radius: 50%; border: 4px solid var(--c); box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.45);
-  animation: ping-pulse 1s ease-out 3;
+/* Zero-sized at the pointed spot: the arrow's tip, (5,3) in its 24px grid,
+   sits exactly there. */
+.ping { position: absolute; width: 0; height: 0; }
+.ping-arrow {
+  position: absolute; left: -7.08px; top: -4.25px; width: 34px; height: 34px;
+  overflow: visible; stroke-linecap: round; stroke-linejoin: round;
+  transform-origin: 7.08px 4.25px; animation: ping-pulse 1s ease-in-out 3;
 }
+.ping-arrow .halo { fill: none; stroke: rgba(0, 0, 0, 0.55); stroke-width: 4.5; }
+.ping-arrow .line { fill: var(--c); fill-opacity: 0.35; stroke: var(--c); stroke-width: 2; }
 .ping-name {
-  margin-top: 30px; position: absolute; top: 0; white-space: nowrap; background: var(--c); color: #0a0b0e;
+  position: absolute; left: 11px; top: 32px; transform: translateX(-50%);
+  white-space: nowrap; background: var(--c); color: #0a0b0e;
   font-weight: 700; font-size: 12px; padding: 1px 8px; border-radius: 6px;
 }
-@keyframes ping-pulse { from { box-shadow: 0 0 0 0 var(--c); } to { box-shadow: 0 0 0 18px transparent; } }
+@keyframes ping-pulse { 50% { transform: scale(1.15); } }
 
 /* Notices */
 .notices { display: grid; }

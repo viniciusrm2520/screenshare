@@ -189,7 +189,16 @@ func show(hwnd uintptr) {
 	procShowWindow.Call(hwnd, swShowNoActivate)
 }
 
-func ringY(s float64) float64 { return 38 * s }
+// The pointer icon, the one on the page's "Apontar" button: corners in its
+// 24-unit grid, tip first. The tip marks the spot.
+var pointerIcon = [][2]float64{{5, 3}, {11, 20}, {13.5, 12.5}, {21, 10}}
+
+const (
+	pointerSize = 34.0 // px at scale 1
+	labelShift  = 11.0 // the name is centred under the arrow, not its tip
+)
+
+func tipY(s float64) float64 { return 12 * s }
 
 func (o *Overlay) addMarker(mon rect, s, x, y float64, name string, color [3]uint8) {
 	if len(markers) >= maxMarkers {
@@ -202,11 +211,11 @@ func (o *Overlay) addMarker(mon rect, s, x, y float64, name string, color [3]uin
 		dc.SetFontFace(f)
 		labelW, _ = dc.MeasureString(name)
 	}
-	w := int32(math.Ceil(math.Max(labelW+24*s, 110*s)))
-	h := int32(math.Ceil(110 * s))
+	w := int32(math.Ceil(math.Max(labelW+(24+2*labelShift)*s, 110*s)))
+	h := int32(math.Ceil(72 * s))
 	px := float64(mon.Left) + clamp01(x)*float64(mon.w())
 	py := float64(mon.Top) + clamp01(y)*float64(mon.h())
-	origin := point{int32(px - float64(w)/2), int32(py - ringY(s))}
+	origin := point{int32(px - float64(w)/2), int32(py - tipY(s))}
 	hwnd := createLayered(origin.X, origin.Y, w, h)
 	if hwnd == 0 {
 		return
@@ -218,42 +227,49 @@ func (o *Overlay) addMarker(mon rect, s, x, y float64, name string, color [3]uin
 }
 
 func drawMarker(m *marker) {
+	present(m.hwnd, m.origin, m.w, m.h, renderMarker(m, time.Since(m.born).Seconds()))
+}
+
+// renderMarker draws the marker t seconds into its life.
+func renderMarker(m *marker, t float64) *image.RGBA {
 	dc := gg.NewContext(int(m.w), int(m.h))
-	t := time.Since(m.born).Seconds()
 	life := markerLife.Seconds()
 	fade := 1.0
 	if t > life-0.6 {
 		fade = clamp01((life - t) / 0.6)
 	}
 	s := m.scale
-	cx, cy := float64(m.w)/2, ringY(s)
+	cx, cy := float64(m.w)/2, tipY(s)
 	r, g, b := float64(m.color[0])/255, float64(m.color[1])/255, float64(m.color[2])/255
-	k := t - math.Floor(t)
-	// Pulse, dark halo, coloured ring.
-	dc.SetRGBA(r, g, b, 0.9*(1-k)*fade)
-	dc.SetLineWidth(3 * s)
-	dc.DrawCircle(cx, cy, 13*s*(1+1.3*k))
-	dc.Stroke()
+	// Dark halo, then the arrow in the viewer's colour, pulsing from the tip.
+	pulse := math.Sin(math.Pi * t)
+	u := pointerSize / 24 * s * (1 + 0.15*pulse*pulse)
+	for _, p := range pointerIcon {
+		dc.LineTo(cx+(p[0]-pointerIcon[0][0])*u, cy+(p[1]-pointerIcon[0][1])*u)
+	}
+	dc.ClosePath()
+	dc.SetLineCapRound()
+	dc.SetLineJoinRound()
 	dc.SetRGBA(0, 0, 0, 0.55*fade)
-	dc.SetLineWidth(7 * s)
-	dc.DrawCircle(cx, cy, 13*s)
-	dc.Stroke()
+	dc.SetLineWidth(4.5 * u)
+	dc.StrokePreserve()
+	dc.SetRGBA(r, g, b, 0.35*fade)
+	dc.FillPreserve()
 	dc.SetRGBA(r, g, b, fade)
-	dc.SetLineWidth(4 * s)
-	dc.DrawCircle(cx, cy, 13*s)
+	dc.SetLineWidth(2 * u)
 	dc.Stroke()
 	if f := face(15 * s); f != nil {
 		dc.SetFontFace(f)
 		tw, _ := dc.MeasureString(m.name)
 		lw, lh := tw+16*s, 22*s
-		ly := cy + 22*s
+		lx, ly := cx+labelShift*s, cy+32*s
 		dc.SetRGBA(r, g, b, fade)
-		dc.DrawRoundedRectangle(cx-lw/2, ly, lw, lh, 6*s)
+		dc.DrawRoundedRectangle(lx-lw/2, ly, lw, lh, 6*s)
 		dc.Fill()
 		dc.SetRGBA(10.0/255, 11.0/255, 14.0/255, fade)
-		dc.DrawStringAnchored(m.name, cx, ly+lh/2, 0.5, 0.35)
+		dc.DrawStringAnchored(m.name, lx, ly+lh/2, 0.5, 0.35)
 	}
-	present(m.hwnd, m.origin, m.w, m.h, dc.Image().(*image.RGBA))
+	return dc.Image().(*image.RGBA)
 }
 
 func (o *Overlay) setBanner(mon rect, s float64, text string) {

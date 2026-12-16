@@ -557,6 +557,9 @@ $("remote").addEventListener("click", (e) => {
   if (at) send({ t: "ping", stream: state.watching.id, x: at.x, y: at.y });
 });
 
+// Same drawing as the "Apontar" button; the helper draws it on the real screen.
+const POINTER_ICON = "M5 3l6 17 2.5-7.5L21 10z";
+
 function showPing(stream, x, y, from) {
   const name = nameOf(from);
   const targets = [];
@@ -574,7 +577,7 @@ function showPing(stream, x, y, from) {
     el.style.left = `${x * 100}%`;
     el.style.top = `${y * 100}%`;
     el.style.setProperty("--c", colorOf(name));
-    el.innerHTML = '<span class="ping-dot"></span><span class="ping-name"></span>';
+    el.innerHTML = `<svg class="ping-arrow" viewBox="0 0 24 24" aria-hidden="true"><path class="halo" d="${POINTER_ICON}"/><path class="line" d="${POINTER_ICON}"/></svg><span class="ping-name"></span>`;
     el.lastChild.textContent = name;
     layer.append(el);
     setTimeout(() => el.remove(), 3000);
