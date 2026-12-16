@@ -37,6 +37,8 @@ Tudo vem em um executável Go.
 2. Entre numa sala, clique em **Compartilhar tela** e escolha uma **tela inteira**. O controle remoto só funciona com tela inteira.
 3. Mande o link (**Copiar link**). Quem entrar clica em **Assistir**.
 
+Quem assiste pode **apontar** (um círculo que some em 3 segundos) ou usar a **lousa** (o lápis): os desenhos ficam até serem apagados. Cada pessoa apaga os seus na lixeira, e quem transmite apaga todos em **Limpar lousa**. Com a tela inteira compartilhada e o exe aberto, os dois aparecem também na sua tela real.
+
 O controle remoto sempre pede a sua permissão. Uma faixa vermelha mostra quem está controlando. Para parar, aperte **Esc** no seu teclado ou clique em **Parar controle**.
 
 Menu da bandeja: **Abrir ScreenShare**, **Alterar URL do site…**, status do helper, **Modo Servidor**, status do servidor e **Sair**. O log fica em `screenshare.log`, ao lado do exe.
