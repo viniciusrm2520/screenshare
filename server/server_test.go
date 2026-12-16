@@ -58,8 +58,12 @@ func (c *client) next() map[string]any {
 }
 
 func newServer(t *testing.T) *httptest.Server {
+	return newServerKeeping(t, 0)
+}
+
+func newServerKeeping(t *testing.T, keep time.Duration) *httptest.Server {
 	web := fstest.MapFS{"index.html": {Data: []byte("<!doctype html>page")}}
-	srv := httptest.NewServer(Handler(Config{Web: web, TurnURLs: []string{"turn:turn.example.com:3478"}, TurnSecret: "s"}))
+	srv := httptest.NewServer(Handler(Config{Web: web, TurnURLs: []string{"turn:turn.example.com:3478"}, TurnSecret: "s", KeepEmpty: keep}))
 	t.Cleanup(srv.Close)
 	return srv
 }
@@ -271,7 +275,7 @@ func post(t *testing.T, srv *httptest.Server, token string, body []byte) (int, s
 }
 
 func TestChatImage(t *testing.T) {
-	srv := newServer(t)
+	srv := newServerKeeping(t, 50*time.Millisecond)
 	a, c := dial(t, srv), dial(t, srv)
 	a.send(map[string]any{"t": "join", "room": "x", "name": "Ana"})
 	token := a.next()["upload"].(string)
@@ -357,5 +361,95 @@ func TestRoomImagesCapped(t *testing.T) {
 	}
 	if rm.imageBytes > maxRoomImages || rm.imageBytes != h.imageBytes || len(rm.images) != len(h.images) || len(rm.images) == 30 {
 		t.Fatalf("room %d bytes, all %d, %d/%d images", rm.imageBytes, h.imageBytes, len(rm.images), len(h.images))
+	}
+}
+
+func TestEmptyRoomKeepsChat(t *testing.T) {
+	const keep = 400 * time.Millisecond
+	srv := newServerKeeping(t, keep)
+	// visit joins, reports how many messages were there, and leaves.
+	visit := func(say string) int {
+		c := dial(t, srv)
+		c.send(map[string]any{"t": "join", "room": "x", "name": "Ana"})
+		n := len(c.next()["chat"].([]any))
+		if say != "" {
+			c.send(map[string]any{"t": "chat", "text": say})
+			c.next()
+		}
+		c.c.Close(websocket.StatusNormalClosure, "")
+		return n
+	}
+	visit("oi")
+	time.Sleep(keep * 6 / 10)
+	if n := visit(""); n != 1 {
+		t.Fatalf("after a reload: %d messages", n)
+	}
+	// Coming back starts the wait again: the first timer must not count.
+	time.Sleep(keep * 6 / 10)
+	if n := visit(""); n != 1 {
+		t.Fatalf("the first wait dropped the room: %d messages", n)
+	}
+	time.Sleep(keep * 2)
+	if n := visit(""); n != 0 {
+		t.Fatalf("past the wait: %d messages", n)
+	}
+}
+
+func TestDropEmptyRoom(t *testing.T) {
+	now := time.Now()
+	h := &hub{images: map[string]*chatImage{}, rooms: map[string]*room{
+		"busy": {peers: map[int]*peer{1: {}}},
+		"old":  {emptySince: now.Add(-time.Hour)},
+		"new":  {emptySince: now},
+	}}
+	if !h.dropEmptyLocked() || h.rooms["old"] != nil || h.rooms["new"] == nil {
+		t.Fatalf("first: %v", h.rooms)
+	}
+	if !h.dropEmptyLocked() || h.dropEmptyLocked() || h.rooms["busy"] == nil {
+		t.Fatalf("a room in use was dropped, or an empty one kept: %v", h.rooms)
+	}
+}
+
+func TestChatHistory(t *testing.T) {
+	rm := &room{}
+	if page, more := rm.chatBefore(1); page == nil || len(page) != 0 || more {
+		t.Fatalf("empty room: %v %v", page, more)
+	}
+	// Messages 11 to 130: the first ten are already gone.
+	for n := 11; n <= 130; n++ {
+		rm.chat = append(rm.chat, chatMsg{N: n})
+	}
+	for _, c := range []struct {
+		before, first, last int
+		more                bool
+	}{{131, 81, 130, true}, {81, 31, 80, true}, {31, 11, 30, false}, {1 << 40, 81, 130, true}} {
+		page, more := rm.chatBefore(c.before)
+		if page[0].N != c.first || page[len(page)-1].N != c.last || more != c.more {
+			t.Fatalf("before %d: %d to %d, more %v", c.before, page[0].N, page[len(page)-1].N, more)
+		}
+	}
+	for _, n := range []int{11, 1, 0, -1 << 62} {
+		if page, more := rm.chatBefore(n); len(page) != 0 || more {
+			t.Fatalf("before %d: %d messages", n, len(page))
+		}
+	}
+}
+
+func TestChatHistoryMessage(t *testing.T) {
+	srv := newServer(t)
+	a := dial(t, srv)
+	a.send(map[string]any{"t": "join", "room": "x", "name": "Ana"})
+	if w := a.next(); w["more"] != false {
+		t.Fatalf("welcome: %v", w)
+	}
+	for _, text := range []string{"um", "dois", "tres"} {
+		a.send(map[string]any{"t": "chat", "text": text})
+		a.next()
+	}
+	a.send(map[string]any{"t": "history", "before": 3})
+	m := a.next()
+	chat := m["chat"].([]any)
+	if m["t"] != "history" || m["more"] != false || len(chat) != 2 || chat[1].(map[string]any)["text"] != "dois" {
+		t.Fatalf("history: %v", m)
 	}
 }

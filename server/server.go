@@ -5,7 +5,7 @@
 // WebSocket protocol on /ws (JSON text frames):
 //
 //	client -> server  {"t":"join","room":"sala","name":"Ana"}
-//	server -> client  {"t":"welcome","id":3,"peers":[{"id":1,"name":"Bia","live":true}],"ice":[...],"chat":[...],"upload":"<token>"}
+//	server -> client  {"t":"welcome","id":3,"peers":[{"id":1,"name":"Bia","live":true}],"ice":[...],"chat":[...],"more":true,"upload":"<token>"}
 //	server -> others  {"t":"joined","peer":{"id":3,"name":"Ana","live":false}}
 //	server -> others  {"t":"left","id":3}
 //	client -> server  {"t":"live","on":true}             (started / stopped sharing)
@@ -19,7 +19,10 @@
 //	client -> server  {"t":"clear","stream":1}  (own strokes; the streamer's clears everyone's)
 //	server -> room    {"t":"clear","from":3,"stream":1}
 //	client -> server  {"t":"chat","text":"oi"}
-//	server -> room    {"t":"chat","from":3,"name":"Ana","text":"oi","at":1700000000000}  (sender too)
+//	server -> room    {"t":"chat","n":12,"from":3,"name":"Ana","text":"oi","at":1700000000000}  (sender too)
+//
+//	client -> server  {"t":"history","before":12}  (older messages; n counts from 1 in each room)
+//	server -> client  {"t":"history","chat":[...],"more":false}
 //
 // A chat message may carry an image sent before to POST /img (see images.go):
 // "img":"<id>" from the client, "img":{"id":"..","w":800,"h":600} to the room.
@@ -54,6 +57,8 @@ type Config struct {
 	// TURN relay: coturn's use-auth-secret. Empty URLs: STUN only.
 	TurnURLs   []string
 	TurnSecret string
+	// How long an empty room keeps its chat. Zero: defaultKeepEmpty.
+	KeepEmpty time.Duration
 }
 
 // ICEServer is handed to browsers in "welcome".
@@ -64,8 +69,11 @@ type ICEServer struct {
 }
 
 const (
-	maxRooms       = 200
-	maxPerRoom     = 30
+	maxRooms   = 200
+	maxPerRoom = 30
+
+	defaultKeepEmpty = 24 * time.Hour
+
 	maxNameLen     = 32
 	maxRoomLen     = 40
 	maxSignalBytes = 64 << 10
@@ -75,7 +83,9 @@ const (
 	maxDrawNumbers = 256
 	chatsPerWindow = 8
 	maxChatLen     = 500
-	chatHistory    = 50 // kept in memory for people who join later
+	readsPerWindow = 15
+	chatHistory    = 1000 // kept in memory for people who join later
+	chatPage       = 50   // sent on joining, and each time the reader scrolls up
 )
 
 type peer struct {
@@ -86,6 +96,7 @@ type peer struct {
 	pings []time.Time
 	draws []time.Time
 	chats []time.Time
+	reads []time.Time
 
 	images    []time.Time
 	uploading bool
@@ -93,15 +104,19 @@ type peer struct {
 
 type room struct {
 	peers map[int]*peer
-	chat  []chatMsg
+	chat  []chatMsg // consecutive N
+	chatN int       // of the last message
 
 	images     []*chatImage // oldest first
 	imageBytes int
+
+	emptySince time.Time // set while nobody is in
 }
 
 // chatMsg carries the name, since its author may be gone when it is read.
 type chatMsg struct {
 	T    string `json:"t"`
+	N    int    `json:"n"`
 	From int    `json:"from"`
 	Name string `json:"name"`
 	Text string `json:"text"`
@@ -123,6 +138,9 @@ type hub struct {
 
 // Handler returns the HTTP handler: the page, /ws and /healthz.
 func Handler(cfg Config) http.Handler {
+	if cfg.KeepEmpty == 0 {
+		cfg.KeepEmpty = defaultKeepEmpty
+	}
 	h := &hub{rooms: map[string]*room{}, cfg: cfg, uploads: map[string]uploader{}, images: map[string]*chatImage{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", h.serveWS)
@@ -237,6 +255,7 @@ type inMsg struct {
 	Pts    []float64       `json:"pts"`
 	Text   string          `json:"text"`
 	Img    string          `json:"img"`
+	Before int             `json:"before"`
 }
 
 type peerInfo struct {
@@ -285,7 +304,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	h.mu.Lock()
 	rm := h.rooms[roomName]
 	if rm == nil {
-		if len(h.rooms) >= maxRooms {
+		if len(h.rooms) >= maxRooms && !h.dropEmptyLocked() {
 			h.mu.Unlock()
 			c.Close(websocket.StatusTryAgainLater, "too many rooms")
 			return
@@ -304,7 +323,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	for _, o := range rm.peers {
 		others = append(others, peerInfo{o.id, o.name, o.live})
 	}
-	chat := append([]chatMsg{}, rm.chat...)
+	chat, more := rm.chatBefore(rm.chatN + 1)
 	rm.peers[p.id] = p
 	token := rand.Text()
 	h.uploads[token] = uploader{rm, p}
@@ -312,7 +331,7 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	h.mu.Unlock()
 	log.Printf("server: %q joined %q as #%d", name, roomName, p.id)
 
-	p.out <- mustJSON(map[string]any{"t": "welcome", "id": p.id, "peers": others, "ice": h.iceServers(), "chat": chat, "upload": token})
+	p.out <- mustJSON(map[string]any{"t": "welcome", "id": p.id, "peers": others, "ice": h.iceServers(), "chat": chat, "more": more, "upload": token})
 
 	// Writer.
 	go func() {
@@ -368,14 +387,64 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	delete(h.uploads, token)
 	h.broadcastLocked(rm, p.id, mustJSON(map[string]any{"t": "left", "id": p.id}))
 	if len(rm.peers) == 0 {
-		delete(h.rooms, roomName)
-		for len(rm.images) > 0 {
-			h.dropImageLocked(rm)
-		}
+		h.emptiedLocked(roomName, rm)
 	}
 	h.mu.Unlock()
 	c.Close(websocket.StatusNormalClosure, "")
 	log.Printf("server: #%d left %q", p.id, roomName)
+}
+
+// chatBefore copies the page of messages that ends right before number n, and
+// reports whether older ones remain.
+func (rm *room) chatBefore(n int) ([]chatMsg, bool) {
+	end := 0
+	if len(rm.chat) > 0 {
+		end = min(max(n-rm.chat[0].N, 0), len(rm.chat))
+	}
+	start := max(end-chatPage, 0)
+	return append([]chatMsg{}, rm.chat[start:end]...), start > 0
+}
+
+// emptiedLocked runs when the last person leaves: the room stays for a while,
+// so that its chat survives a reload. One with no chat has nothing to keep.
+func (h *hub) emptiedLocked(name string, rm *room) {
+	if len(rm.chat) == 0 {
+		h.dropRoomLocked(name, rm)
+		return
+	}
+	since := time.Now()
+	rm.emptySince = since
+	time.AfterFunc(h.cfg.KeepEmpty, func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		// Unless people came back, even if they left again since.
+		if h.rooms[name] == rm && len(rm.peers) == 0 && rm.emptySince.Equal(since) {
+			h.dropRoomLocked(name, rm)
+		}
+	})
+}
+
+// dropEmptyLocked makes space by forgetting the room empty for the longest,
+// and reports whether there was one.
+func (h *hub) dropEmptyLocked() bool {
+	oldest := ""
+	for name, rm := range h.rooms {
+		if len(rm.peers) == 0 && (oldest == "" || rm.emptySince.Before(h.rooms[oldest].emptySince)) {
+			oldest = name
+		}
+	}
+	if oldest == "" {
+		return false
+	}
+	h.dropRoomLocked(oldest, h.rooms[oldest])
+	return true
+}
+
+func (h *hub) dropRoomLocked(name string, rm *room) {
+	delete(h.rooms, name)
+	for len(rm.images) > 0 {
+		h.dropImageLocked(rm)
+	}
 }
 
 func (h *hub) handle(rm *room, p *peer, m inMsg) {
@@ -405,11 +474,18 @@ func (h *hub) handle(rm *room, p *peer, m inMsg) {
 		if (text == "" && img == nil) || !allow(&p.chats, chatsPerWindow) {
 			return
 		}
-		msg := chatMsg{"chat", p.id, p.name, text, time.Now().UnixMilli(), img}
+		rm.chatN++
+		msg := chatMsg{"chat", rm.chatN, p.id, p.name, text, time.Now().UnixMilli(), img}
 		if rm.chat = append(rm.chat, msg); len(rm.chat) > chatHistory {
 			rm.chat = rm.chat[1:]
 		}
 		h.broadcastLocked(rm, -1, mustJSON(msg))
+	case "history":
+		if !allow(&p.reads, readsPerWindow) {
+			return
+		}
+		chat, more := rm.chatBefore(m.Before)
+		send(p, mustJSON(map[string]any{"t": "history", "chat": chat, "more": more}))
 	case "draw":
 		if to := rm.peers[m.Stream]; to == nil || !to.live || !validPoints(m.Pts) || !allow(&p.draws, drawsPerWindow) {
 			return

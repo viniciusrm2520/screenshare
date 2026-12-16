@@ -90,6 +90,8 @@ func (h *hub) postImage(w http.ResponseWriter, r *http.Request) {
 	for len(up.rm.images) > 0 && up.rm.imageBytes+len(data) > maxRoomImages {
 		h.dropImageLocked(up.rm)
 	}
+	for h.imageBytes+len(data) > maxAllImages && h.dropEmptyLocked() {
+	}
 	if h.imageBytes+len(data) > maxAllImages {
 		http.Error(w, "server is full of images", http.StatusInsufficientStorage)
 		return

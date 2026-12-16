@@ -271,8 +271,10 @@ function onServer(m) {
       $("room").hidden = false;
       $("room-title").textContent = state.room;
       updateTitle();
+      renderPeople(); // first: its height decides the chat's, which then scrolls to the end
       for (const c of m.chat ?? []) addChat(c, true);
-      renderPeople();
+      chatMore = !!m.more;
+      loadOlder();
       break;
     case "joined":
       state.peers.set(m.peer.id, m.peer);
@@ -301,6 +303,9 @@ function onServer(m) {
       break;
     case "chat":
       addChat(m);
+      break;
+    case "history":
+      addOlder(m);
       break;
     case "draw":
       addStroke(m.stream, m.from, m.stroke, m.pts);
@@ -701,27 +706,40 @@ function withLinks(text) {
   return out;
 }
 
-function addChat({ from, name, text, at, img }, old = false) {
-  const log = $("chat-log");
-  $("chat-empty")?.remove();
+/** One message as shown in the panel. */
+function chatLine({ n, name, text, at, img }) {
   const el = document.createElement("div");
   el.className = "chat-msg";
+  el.dataset.n = n;
   el.style.setProperty("--c", colorOf(name));
   const who = document.createElement("b");
   who.textContent = name;
   const when = document.createElement("time");
-  when.textContent = new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const day = new Date(at).toDateString() === new Date().toDateString() ? {} : { day: "2-digit", month: "2-digit" };
+  when.textContent = new Date(at).toLocaleString("pt-BR", { ...day, hour: "2-digit", minute: "2-digit" });
   const body = document.createElement("span");
   body.append(...withLinks(text));
   el.append(who, when, body);
   if (img) el.append(chatImage(img, name));
+  return el;
+}
+
+function addChat(m, old = false) {
+  const { from, name, text, img } = m;
+  const log = $("chat-log");
+  $("chat-empty")?.remove();
   // Where only words fit: over the picture and on the streamer's screen.
   const words = !img ? text : text ? `[imagem] ${text}` : "enviou uma imagem";
-  log.append(el);
-  while (log.childElementCount > CHAT_LINES) log.firstElementChild.remove();
+  log.append(chatLine(m));
   // Follow new messages, unless the person scrolled up to read.
   if (from === state.me) chatFollow = true;
-  if (chatFollow) log.scrollTop = log.scrollHeight;
+  if (chatFollow) {
+    while (log.childElementCount > CHAT_LINES) {
+      log.firstElementChild.remove();
+      chatMore = true; // scrolling up brings it back
+    }
+    log.scrollTop = log.scrollHeight;
+  }
   if (!old) addToOverlay(name, words);
   if (!old && chatOnScreen()) helperSend({ type: "chat", name, text: words, color: hexOf(name), ...shareShape() });
   // The streamer is usually in another window: count on the tab's title.
@@ -842,11 +860,40 @@ async function uploadImage(blob) {
   return null;
 }
 
+// ---------- older messages ----------
+
+let chatMore = false; // the server has messages older than the first one here
+let chatAsked = 0; // when the pending request was made; 0: none
+
+/** Asks for the page before the first message once the top is near. */
+function loadOlder() {
+  const log = $("chat-log");
+  const first = Number(log.querySelector(".chat-msg")?.dataset.n);
+  if (!chatMore || !first || log.scrollTop > 120 || Date.now() - chatAsked < 5000) return;
+  chatAsked = Date.now();
+  send({ t: "history", before: first });
+}
+
+function addOlder({ chat, more }) {
+  chatAsked = 0;
+  const log = $("chat-log");
+  const first = log.querySelector(".chat-msg");
+  // Messages may have left the top since the request: no gaps, no repeats.
+  if (!first || (chat.length && chat.at(-1).n !== first.dataset.n - 1)) return;
+  chatMore = more;
+  // What is being read stays in place.
+  const fromEnd = log.scrollHeight - log.scrollTop;
+  first.before(...chat.map(chatLine));
+  log.scrollTop = log.scrollHeight - fromEnd;
+  loadOlder(); // still at the top on a very tall panel
+}
+
 // Scrolling up stops following; a resize of the panel must not.
 let chatFollow = true;
 $("chat-log").addEventListener("scroll", () => {
   const log = $("chat-log");
   chatFollow = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+  loadOlder();
 });
 new ResizeObserver(() => {
   if (chatFollow) $("chat-log").scrollTop = $("chat-log").scrollHeight;

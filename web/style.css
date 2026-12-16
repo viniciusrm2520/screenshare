@@ -87,7 +87,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 
 /* Chat: the rest of the left column, under the people */
 .chat { flex: 1 1 220px; min-height: 220px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
-.chat-log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.chat-log { overflow-anchor: none; flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
 .chat-log p { margin: 0; }
 .chat-msg { overflow-wrap: anywhere; line-height: 1.4; }
 .chat-msg b { color: var(--c); }
