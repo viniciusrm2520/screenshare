@@ -169,3 +169,40 @@ func TestVersionedIndex(t *testing.T) {
 		t.Errorf("missing file must stay as it is: %s", a)
 	}
 }
+
+func TestWhiteboard(t *testing.T) {
+	srv := newServer(t)
+	a, b := dial(t, srv), dial(t, srv)
+	a.send(map[string]any{"t": "join", "room": "x", "name": "Ana"})
+	aID := a.next()["id"].(float64)
+	b.send(map[string]any{"t": "join", "room": "x", "name": "Bia"})
+	bID := b.next()["id"].(float64)
+	a.next() // joined
+
+	draw := func(pts ...float64) {
+		b.send(map[string]any{"t": "draw", "stream": aID, "stroke": 1, "pts": pts})
+	}
+	draw(0.1, 0.1) // Ana isn't live yet: dropped
+	b.send(map[string]any{"t": "ping", "stream": aID, "x": 0.5, "y": 0.5})
+	if m := a.next(); m["t"] != "ping" {
+		t.Fatalf("drew on someone who isn't live: %v", m)
+	}
+	b.next()
+	a.send(map[string]any{"t": "live", "on": true})
+	a.next()
+	b.next()
+
+	draw(0.1)      // odd
+	draw(0.1, 1.5) // outside
+	draw(0.1, 0.2, 0.3, 0.4)
+	if m := a.next(); m["t"] != "draw" || m["from"] != bID || len(m["pts"].([]any)) != 4 {
+		t.Fatalf("draw: %v", m)
+	}
+	b.send(map[string]any{"t": "clear", "stream": aID})
+	// Bia gets the clear but not her own strokes back.
+	for _, c := range []*client{a, b} {
+		if m := c.next(); m["t"] != "clear" || m["from"] != bID {
+			t.Fatalf("clear: %v", m)
+		}
+	}
+}

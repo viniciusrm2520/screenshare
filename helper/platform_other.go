@@ -14,6 +14,8 @@ const (
 func startPlatform(bool) platform {
 	return platform{
 		ping:         func(float64, float64, string, [3]uint8, float64, []byte) {},
+		draw:         func(uint64, strokeKey, [3]uint8, []float64, float64, []byte) {},
+		clearBoard:   func(uint64, int) {},
 		controlStart: func(uint64, func(string), float64, []byte, string) error { return fmt.Errorf("unsupported") },
 		controlStop:  func(uint64) {},
 		controlInput: func(uint64, map[string]any) {},

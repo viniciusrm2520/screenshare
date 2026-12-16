@@ -7,6 +7,8 @@
 //	helper -> page  {"type":"hello","version":"..","overlay":true,"control":true,"marksInVideo":true}
 //	                (marksInVideo: pointers drawn here show up in a shared screen)
 //	page -> helper  {"type":"overlay","x":..,"y":..,"name":"Ana","color":"#22aa88","aspect":1.78,"thumb":"<base64>"}
+//	page -> helper  {"type":"draw","owner":3,"stroke":7,"pts":[x,y,x,y..],"color":"#22aa88","aspect":..,"thumb":..}
+//	page -> helper  {"type":"clear","owner":3}   (no owner: the whole board)
 //	page -> helper  {"type":"control","on":true,"aspect":..,"thumb":..,"label":"Ana controla este PC"}
 //	helper -> page  {"type":"control","on":true} | {"type":"control","on":false,"reason":".."}
 //	page -> helper  {"type":"input","t":"m"|"b"|"w"|"k",..}
@@ -195,6 +197,21 @@ func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opt
 			color := parseColor(v["color"])
 			aspect, _ := v["aspect"].(float64)
 			p.ping(x, y, name, color, aspect, decodeThumb(v["thumb"]))
+		case "draw":
+			owner, ok1 := v["owner"].(float64)
+			stroke, ok2 := v["stroke"].(float64)
+			pts := boardPoints(v["pts"])
+			if !p.overlay || !ok1 || !ok2 || owner < 0 || pts == nil {
+				continue
+			}
+			aspect, _ := v["aspect"].(float64)
+			p.draw(id, strokeKey{int(owner), int(stroke)}, parseColor(v["color"]), pts, aspect, decodeThumb(v["thumb"]))
+		case "clear":
+			owner := -1
+			if f, ok := v["owner"].(float64); ok && f >= 0 {
+				owner = int(f)
+			}
+			p.clearBoard(id, owner)
 		case "control":
 			on, _ := v["on"].(bool)
 			if !on {
@@ -222,6 +239,7 @@ func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opt
 	once.Do(func() {
 		// A page that goes away mid-session must not leave a viewer in control.
 		p.controlStop(id)
+		p.clearBoard(id, -1)
 	})
 	c.Close(websocket.StatusNormalClosure, "")
 	log.Printf("helper: page disconnected: %s", origin)
@@ -270,6 +288,8 @@ func decodeThumb(v any) []byte {
 type platform struct {
 	overlay, control bool
 	ping             func(x, y float64, name string, color [3]uint8, aspect float64, thumb []byte)
+	draw             func(conn uint64, key strokeKey, color [3]uint8, pts []float64, aspect float64, thumb []byte)
+	clearBoard       func(conn uint64, owner int)
 	controlStart     func(owner uint64, notify func(string), aspect float64, thumb []byte, label string) error
 	controlStop      func(owner uint64)
 	controlInput     func(owner uint64, v map[string]any)

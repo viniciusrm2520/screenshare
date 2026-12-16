@@ -14,6 +14,10 @@
 //	server -> client  {"t":"signal","from":3,"data":{...}}
 //	client -> server  {"t":"ping","stream":1,"x":0.4,"y":0.6}
 //	server -> room    {"t":"ping","from":3,"stream":1,"x":0.4,"y":0.6}
+//	client -> server  {"t":"draw","stream":1,"stroke":7,"pts":[x,y,x,y..]}  (whiteboard; same stroke: appended)
+//	server -> others  {"t":"draw","from":3,"stream":1,"stroke":7,"pts":[..]}
+//	client -> server  {"t":"clear","stream":1}  (own strokes; the streamer's clears everyone's)
+//	server -> room    {"t":"clear","from":3,"stream":1}
 package server
 
 import (
@@ -61,6 +65,8 @@ const (
 	maxSignalBytes = 64 << 10
 	pingsPerWindow = 8
 	pingWindow     = 3 * time.Second
+	drawsPerWindow = 150 // the page sends at most 20 a second, plus the end of each stroke
+	maxDrawNumbers = 256
 )
 
 type peer struct {
@@ -69,6 +75,7 @@ type peer struct {
 	live  bool
 	out   chan []byte
 	pings []time.Time
+	draws []time.Time
 }
 
 type room struct {
@@ -192,6 +199,8 @@ type inMsg struct {
 	Stream int             `json:"stream"`
 	X      float64         `json:"x"`
 	Y      float64         `json:"y"`
+	Stroke int             `json:"stroke"`
+	Pts    []float64       `json:"pts"`
 }
 
 type peerInfo struct {
@@ -343,20 +352,50 @@ func (h *hub) handle(rm *room, p *peer, m inMsg) {
 		if !(m.X >= 0 && m.X <= 1 && m.Y >= 0 && m.Y <= 1) {
 			return
 		}
-		now := time.Now()
-		kept := p.pings[:0]
-		for _, t := range p.pings {
-			if now.Sub(t) < pingWindow {
-				kept = append(kept, t)
-			}
-		}
-		p.pings = kept
-		if len(p.pings) >= pingsPerWindow {
+		if !allow(&p.pings, pingsPerWindow) {
 			return
 		}
-		p.pings = append(p.pings, now)
 		h.broadcastLocked(rm, -1, mustJSON(map[string]any{"t": "ping", "from": p.id, "stream": m.Stream, "x": m.X, "y": m.Y}))
+	case "draw":
+		if to := rm.peers[m.Stream]; to == nil || !to.live || !validPoints(m.Pts) || !allow(&p.draws, drawsPerWindow) {
+			return
+		}
+		h.broadcastLocked(rm, p.id, mustJSON(map[string]any{"t": "draw", "from": p.id, "stream": m.Stream, "stroke": m.Stroke, "pts": m.Pts}))
+	case "clear":
+		if !allow(&p.draws, drawsPerWindow) {
+			return
+		}
+		h.broadcastLocked(rm, -1, mustJSON(map[string]any{"t": "clear", "from": p.id, "stream": m.Stream}))
 	}
+}
+
+// allow counts an action in a sliding window and reports whether it fits.
+func allow(times *[]time.Time, max int) bool {
+	now := time.Now()
+	kept := (*times)[:0]
+	for _, t := range *times {
+		if now.Sub(t) < pingWindow {
+			kept = append(kept, t)
+		}
+	}
+	*times = kept
+	if len(kept) >= max {
+		return false
+	}
+	*times = append(kept, now)
+	return true
+}
+
+func validPoints(pts []float64) bool {
+	if len(pts) < 2 || len(pts)%2 != 0 || len(pts) > maxDrawNumbers {
+		return false
+	}
+	for _, v := range pts {
+		if !(v >= 0 && v <= 1) {
+			return false
+		}
+	}
+	return true
 }
 
 // broadcastLocked sends to everyone in the room except `except`.

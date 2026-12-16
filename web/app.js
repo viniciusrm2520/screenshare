@@ -3,7 +3,7 @@
 //
 // Signaling goes through the server's /ws as {t:"signal",to,data}; `data.k`:
 //   viewer -> streamer  watch | unwatch | answer | ice | ctlRequest | ctlStop
-//   streamer -> viewer  offer | marks | ice | notLive | ctlGranted | ctlDeny | ctlStop
+//   streamer -> viewer  offer | marks | board | ice | notLive | ctlGranted | ctlDeny | ctlStop
 // Remote-control input travels on the "ctl" data channel the streamer opens on
 // each viewer's connection, and is only acted on for the viewer in control.
 
@@ -80,6 +80,7 @@ const state = {
   // Watching
   watching: null, // { id, pc, dc, pending, remoteSet }
   pointMode: false,
+  drawMode: false,
   ctl: "off", // off | requesting | active
   // Helper
   helper: null,
@@ -257,6 +258,8 @@ function onServer(m) {
       state.peers.delete(m.id);
       if (state.watching?.id === m.id) stopWatching("A transmissão terminou.");
       dropViewer(m.id);
+      eraseStrokes(state.me, m.id);
+      eraseStrokes(state.watching?.id, m.id);
       renderPeople();
       break;
     case "live": {
@@ -271,6 +274,12 @@ function onServer(m) {
       break;
     case "ping":
       showPing(m.stream, m.x, m.y, m.from);
+      break;
+    case "draw":
+      addStroke(m.stream, m.from, m.stroke, m.pts);
+      break;
+    case "clear":
+      eraseStrokes(m.stream, m.from === m.stream ? null : m.from);
       break;
   }
 }
@@ -373,6 +382,7 @@ function stopShare() {
   clearPrompt();
   for (const id of [...state.viewers.keys()]) dropViewer(id);
   for (const t of state.media.getTracks()) t.stop();
+  eraseStrokes(state.me, null);
   state.media = null;
   $("preview").srcObject = null;
   $("self-preview").hidden = true;
@@ -410,6 +420,7 @@ async function openToViewer(id) {
     await s.setParameters(p).catch(() => {});
   }
   signal(id, { k: "offer", sdp: offer.sdp, marks: marksInVideo() });
+  sendBoard(id);
   updateViewerCount();
 }
 
@@ -433,6 +444,8 @@ function watch(id) {
   $("stage-wrap").hidden = false;
   $("stage-title").textContent = `${nameOf(id)} · conectando…`;
   setPointMode(false);
+  setDrawMode(false);
+  remoteBoard.erase(null);
   setCtl("off");
   renderPeople();
 }
@@ -444,6 +457,8 @@ function stopWatching(reason) {
   setCtl("off");
   signal(w.id, { k: "unwatch" });
   w.pc?.close();
+  setDrawMode(false);
+  remoteBoard.erase(null);
   state.watching = null;
   $("remote").srcObject = null;
   $("stage-wrap").hidden = true;
@@ -507,6 +522,9 @@ async function onSignal(from, d) {
     case "marks":
       if (w) w.marksInVideo = !!d.on;
       break;
+    case "board":
+      if (w && Array.isArray(d.strokes)) for (const s of d.strokes) remoteBoard.add(s.from, s.stroke, s.pts, s.color);
+      break;
     case "notLive":
       if (w) stopWatching("Essa pessoa não está transmitindo.");
       break;
@@ -559,6 +577,7 @@ function pointCursor() {
 
 function setPointMode(on) {
   state.pointMode = on;
+  if (on) setDrawMode(false);
   if (on) $("stage-wrap").style.setProperty("--point-cursor", pointCursor());
   $("tool-point").classList.toggle("on", on);
   $("stage-wrap").classList.toggle("pointing", on && state.ctl !== "active");
@@ -609,6 +628,220 @@ function showPing(stream, x, y, from) {
   }
 }
 
+// ---------- whiteboard ----------
+// Viewers draw on the picture; strokes stay until cleared. The page draws them
+// over the video, and the streamer's helper on the real screen. There they are
+// also part of the video: same place, colour and width, so one covers the other.
+
+const PEN_ICON = "M4 20l1-4.5L16 4.5a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L8.5 19zM14 6.5l3.5 3.5";
+const BOARD_LINE = 0.006; // of the picture's height, as in helper/board.go
+const BOARD_STROKES = 600;
+const STROKE_NUMBERS = 4000; // x and y count separately
+const BATCH_NUMBERS = 128;
+
+class Board {
+  constructor(video, canvas) {
+    this.video = video;
+    this.canvas = canvas;
+    this.strokes = new Map(); // "from:stroke" -> { from, stroke, color, pts }
+    this.frame = 0;
+    new ResizeObserver(() => this.queue()).observe(video);
+    video.addEventListener("resize", () => this.queue());
+  }
+
+  /** Appends points to a stroke; false when the board or the stroke is full. */
+  add(from, stroke, pts, color = colorOf(nameOf(from))) {
+    const key = `${from}:${stroke}`;
+    let s = this.strokes.get(key);
+    if (!s) {
+      if (this.strokes.size >= BOARD_STROKES) return false;
+      s = { from, stroke, color, pts: [] };
+      this.strokes.set(key, s);
+    }
+    if (s.pts.length + pts.length > STROKE_NUMBERS) return false;
+    s.pts.push(...pts);
+    this.queue();
+    return true;
+  }
+
+  /** Removes one person's strokes, or all with null. */
+  erase(from) {
+    for (const [key, s] of this.strokes) if (from === null || s.from === from) this.strokes.delete(key);
+    this.queue();
+  }
+
+  has(from) {
+    return [...this.strokes.values()].some((s) => s.from === from);
+  }
+
+  queue() {
+    this.frame ||= requestAnimationFrame(() => {
+      this.frame = 0;
+      this.render();
+    });
+  }
+
+  render() {
+    $("tool-clear").hidden = !(state.drawMode || remoteBoard.has(state.me));
+    $("board-clear-all").hidden = !previewBoard.strokes.size;
+    const box = contentRect(this.video);
+    const c = this.canvas;
+    if (!box) {
+      c.width = 0;
+      return;
+    }
+    const dpr = window.devicePixelRatio || 1;
+    Object.assign(c.style, { left: `${box.left}px`, top: `${box.top}px`, width: `${box.width}px`, height: `${box.height}px` });
+    c.width = Math.round(box.width * dpr);
+    c.height = Math.round(box.height * dpr);
+    const g = c.getContext("2d");
+    g.lineCap = g.lineJoin = "round";
+    g.lineWidth = Math.max(1.5 * dpr, c.height * BOARD_LINE);
+    for (const { color, pts } of this.strokes.values()) {
+      g.strokeStyle = color;
+      g.beginPath();
+      g.moveTo(pts[0] * c.width, pts[1] * c.height);
+      // A single point still needs a line for the round caps to show.
+      if (pts.length === 2) g.lineTo(pts[0] * c.width, pts[1] * c.height);
+      for (let i = 2; i < pts.length; i += 2) g.lineTo(pts[i] * c.width, pts[i + 1] * c.height);
+      g.stroke();
+    }
+  }
+}
+
+const remoteBoard = new Board($("remote"), $("remote-board"));
+const previewBoard = new Board($("preview"), $("preview-board"));
+
+/** Strokes go to the real screen only when a whole screen is shared. */
+function boardOnScreen() {
+  const surface = state.media?.getVideoTracks()[0]?.getSettings().displaySurface;
+  return !!(state.media && state.opts.pointers && surface !== "window" && surface !== "browser");
+}
+
+function addStroke(stream, from, stroke, pts) {
+  if (stream === state.watching?.id) remoteBoard.add(from, stroke, pts);
+  if (stream === state.me && state.media) {
+    const isNew = !previewBoard.strokes.has(`${from}:${stroke}`);
+    if (!previewBoard.add(from, stroke, pts)) return;
+    if (boardOnScreen())
+      // The helper picks the monitor as the board opens: the shape goes once per stroke.
+      helperSend({ type: "draw", owner: from, stroke, pts, color: hexOf(nameOf(from)), ...(isNew ? shareShape() : {}) });
+  }
+}
+
+/** Removes someone's strokes (null: everyone's) from a stream's board. */
+function eraseStrokes(stream, from) {
+  if (stream == null) return;
+  if (stream === state.watching?.id) remoteBoard.erase(from);
+  if (stream === state.me) {
+    previewBoard.erase(from);
+    helperSend(from === null ? { type: "clear" } : { type: "clear", owner: from });
+  }
+}
+
+/** What is already drawn, for a viewer who just arrived. */
+function sendBoard(id) {
+  let strokes = [];
+  let size = 0;
+  const flush = () => {
+    if (strokes.length) signal(id, { k: "board", strokes });
+    strokes = [];
+    size = 0;
+  };
+  for (const s of previewBoard.strokes.values()) {
+    if (size + s.pts.length > STROKE_NUMBERS) flush(); // under the server's message limit
+    strokes.push(s);
+    size += s.pts.length + 20;
+  }
+  flush();
+}
+
+/** The helper (re)connected: put the whole board on the screen again. */
+function redrawOnScreen() {
+  if (!boardOnScreen()) return;
+  for (const { from, stroke, pts } of previewBoard.strokes.values())
+    for (let i = 0; i < pts.length; i += BATCH_NUMBERS)
+      helperSend({ type: "draw", owner: from, stroke, pts: pts.slice(i, i + BATCH_NUMBERS), color: hexOf(nameOf(from)), ...(i ? {} : shareShape()) });
+}
+
+function drawCursor() {
+  const c = hexOf(state.name);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="30" height="30" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="${PEN_ICON}" fill="none" stroke="#000" stroke-opacity=".55" stroke-width="4.5"/><path d="${PEN_ICON}" fill="${c}" fill-opacity=".35" stroke="${c}" stroke-width="2"/></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 5 25, crosshair`;
+}
+
+function setDrawMode(on) {
+  state.drawMode = on;
+  if (on) {
+    setPointMode(false);
+    $("stage-wrap").style.setProperty("--draw-cursor", drawCursor());
+  } else endStroke();
+  $("tool-draw").classList.toggle("on", on);
+  $("stage-wrap").classList.toggle("drawing", on && state.ctl !== "active");
+  remoteBoard.queue();
+}
+
+$("tool-draw").onclick = () => setDrawMode(!state.drawMode);
+$("tool-clear").onclick = () => {
+  if (!state.watching) return;
+  endStroke();
+  remoteBoard.erase(state.me);
+  send({ t: "clear", stream: state.watching.id });
+};
+$("board-clear-all").onclick = () => send({ t: "clear", stream: state.me });
+
+// The stroke being drawn: shown here at once, sent in batches.
+let pen = null; // { pointer, stroke, last, out, timer }
+let strokeSeq = 0;
+
+function penFlush() {
+  if (!pen?.out.length || !state.watching) return;
+  send({ t: "draw", stream: state.watching.id, stroke: pen.stroke, pts: pen.out.splice(0, BATCH_NUMBERS) });
+}
+
+function penPoint(e) {
+  const at = fraction($("remote"), e.clientX, e.clientY, true);
+  if (!at) return;
+  const p = [Math.round(at.x * 1e4) / 1e4, Math.round(at.y * 1e4) / 1e4];
+  if (pen.last && Math.hypot(p[0] - pen.last[0], p[1] - pen.last[1]) < 0.0012) return;
+  if (!remoteBoard.add(state.me, pen.stroke, p)) {
+    if (remoteBoard.strokes.size >= BOARD_STROKES) {
+      endStroke();
+      notice("A lousa está cheia. Apague alguns desenhos para continuar.", { timeout: 4000 });
+      return;
+    }
+    // This stroke is full: carry on in a new one from the same spot.
+    while (pen.out.length) penFlush();
+    pen.stroke = ++strokeSeq;
+    const joined = [...pen.last, ...p];
+    if (remoteBoard.add(state.me, pen.stroke, joined)) pen.out.push(...joined);
+  } else pen.out.push(...p);
+  pen.last = p;
+}
+
+function endStroke() {
+  if (!pen) return;
+  clearInterval(pen.timer);
+  while (pen.out.length && state.watching) penFlush();
+  pen = null;
+}
+
+$("remote").addEventListener("pointerdown", (e) => {
+  if (!state.drawMode || !state.watching || state.ctl === "active" || e.button !== 0 || pen) return;
+  if (!fraction($("remote"), e.clientX, e.clientY)) return;
+  e.preventDefault();
+  $("remote").setPointerCapture(e.pointerId);
+  pen = { pointer: e.pointerId, stroke: ++strokeSeq, last: null, out: [], timer: setInterval(penFlush, 50) };
+  penPoint(e);
+});
+$("remote").addEventListener("pointermove", (e) => {
+  if (pen?.pointer !== e.pointerId) return;
+  const list = e.getCoalescedEvents?.() ?? [];
+  for (const p of list.length ? list : [e]) if (pen) penPoint(p);
+});
+for (const type of ["pointerup", "pointercancel"])
+  $("remote").addEventListener(type, (e) => pen?.pointer === e.pointerId && endStroke());
+
 /** Shape and thumbnail of what we share, for the helper to find the monitor. */
 function shareShape() {
   const track = state.media?.getVideoTracks()[0];
@@ -639,6 +872,7 @@ function connectHelper() {
       state.helperInfo = m;
       updateHelperStatus();
       announceMarks();
+      redrawOnScreen();
     } else if (m.type === "control") {
       state.helperReply?.(!!m.on, m.reason);
     } else if (m.type === "controlEnded") {
@@ -787,6 +1021,8 @@ function setCtl(s) {
   $("control-badge").hidden = s !== "active";
   $("stage-wrap").classList.toggle("controlling", s === "active");
   $("stage-wrap").classList.toggle("pointing", state.pointMode && s !== "active");
+  $("stage-wrap").classList.toggle("drawing", state.drawMode && s !== "active");
+  if (s === "active") endStroke();
   releaseCapture?.();
   releaseCapture = s === "active" ? captureInput() : null;
 }

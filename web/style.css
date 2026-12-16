@@ -94,6 +94,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .stage-wrap:fullscreen { border-radius: 0; }
 /* --point-cursor: the arrow in the viewer's own colour, see pointCursor(). */
 .stage-wrap.pointing video { cursor: var(--point-cursor, crosshair); }
+.stage-wrap.drawing video { cursor: var(--draw-cursor, crosshair); touch-action: none; }
 .stage-wrap.controlling { outline: 2px solid var(--danger); outline-offset: -2px; }
 .stage-wrap.controlling video { cursor: default; touch-action: none; }
 .stage-title {
@@ -115,6 +116,11 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
   background: #c62828; color: #fff; font-size: 12px; font-weight: 600; padding: 3px 12px; border-radius: 999px;
   pointer-events: none;
 }
+
+/* Whiteboard: covers the picture, see Board.render() */
+.board { position: absolute; pointer-events: none; }
+#board-clear-all { margin-top: 8px; width: 100%; justify-content: center; }
+#board-clear-all[hidden] { display: none; }
 
 /* Pointers */
 .pings { position: absolute; pointer-events: none; }

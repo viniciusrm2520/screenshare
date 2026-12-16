@@ -29,6 +29,16 @@ func startPlatform(dryRun bool) platform {
 			log.Printf("helper: pointer from %s at %.3f,%.3f on monitor %d,%d %dx%d", name, x, y, mon.Left, mon.Top, mon.Right-mon.Left, mon.Bottom-mon.Top)
 			o.Ping(mon, scale, x, y, name, color)
 		},
+		draw: func(conn uint64, key strokeKey, color [3]uint8, pts []float64, aspect float64, thumb []byte) {
+			if o != nil {
+				o.Draw(conn, key, color, pts, aspect, thumb)
+			}
+		},
+		clearBoard: func(conn uint64, owner int) {
+			if o != nil {
+				o.ClearBoard(conn, owner)
+			}
+		},
 		controlStart: func(uint64, func(string), float64, []byte, string) error { return fmt.Errorf("unsupported") },
 		controlStop:  func(uint64) {},
 		controlInput: func(uint64, map[string]any) {},

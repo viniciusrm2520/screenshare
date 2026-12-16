@@ -119,7 +119,7 @@ func (o *Overlay) run(ready chan bool) {
 			for _, f := range q {
 				f()
 			}
-			if len(markers) > 0 && timerID == 0 {
+			if (len(markers) > 0 || boardPending()) && timerID == 0 {
 				timerID, _, _ = procSetTimer.Call(0, 0, frameMS, 0)
 			}
 		case m.Message == wmTimer && m.Hwnd == 0:
@@ -135,6 +135,9 @@ func (o *Overlay) run(ready chan bool) {
 			for _, mk := range markers {
 				drawMarker(mk)
 			}
+			if boardPending() {
+				theBoard.present()
+			}
 			if len(markers) == 0 && timerID != 0 {
 				procKillTimer.Call(0, timerID)
 				timerID = 0
@@ -145,6 +148,10 @@ func (o *Overlay) run(ready chan bool) {
 		}
 	}
 }
+
+// boardPending: strokes waiting for the next frame, so that many small
+// messages cost one screen update.
+func boardPending() bool { return theBoard != nil && !theBoard.dirty.Empty() }
 
 func loadFont() {
 	dir := os.Getenv("WINDIR")

@@ -44,8 +44,10 @@
           <div class="label">Você está transmitindo · <span id="viewer-count">0 assistindo</span><span id="share-info"></span></div>
           <div class="stage-wrap mini">
             <video id="preview" autoplay playsinline muted></video>
+            <canvas class="board" id="preview-board"></canvas>
             <div class="pings" id="preview-pings"></div>
           </div>
+          <button id="board-clear-all" class="with-icon" hidden><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg><span>Limpar lousa</span></button>
         </div>
       </aside>
 
@@ -56,10 +58,13 @@
         </div>
         <div id="stage-wrap" class="stage-wrap" hidden tabindex="-1">
           <video id="remote" autoplay playsinline muted></video>
+          <canvas class="board" id="remote-board"></canvas>
           <div class="pings" id="remote-pings"></div>
           <span id="control-badge" class="control-badge" hidden>Você está no controle</span>
           <div class="tools">
             <button id="tool-point" title="Apontar: clique no vídeo para mostrar um ponto a todos" aria-label="Apontar"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 3l6 17 2.5-7.5L21 10z"/></svg></button>
+            <button id="tool-draw" title="Lousa: desenhe no vídeo para todos verem" aria-label="Lousa"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4.5L16 4.5a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L8.5 19zM14 6.5l3.5 3.5"/></svg></button>
+            <button id="tool-clear" title="Apagar os meus desenhos" aria-label="Apagar os meus desenhos" hidden><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button>
             <button id="tool-control" title="Pedir para controlar mouse e teclado" aria-label="Controlar mouse e teclado"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v6a6 6 0 0 0 12 0V9a6 6 0 0 0-6-6zM12 7v4"/></svg></button>
             <button id="tool-sound" title="Ativar som" aria-label="Ativar som"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6"/></svg></button>
             <button id="tool-full" title="Tela cheia" aria-label="Tela cheia"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
