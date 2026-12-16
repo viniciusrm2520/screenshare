@@ -153,3 +153,19 @@ func TestRoomPathServesPage(t *testing.T) {
 		t.Fatalf("status %d headers %v", res.StatusCode, res.Header)
 	}
 }
+
+func TestVersionedIndex(t *testing.T) {
+	page := func(js string) string {
+		return string(versionedIndex(fstest.MapFS{
+			"index.html": {Data: []byte(`<script src="/app.js"></script><link href="/style.css">`)},
+			"app.js":     {Data: []byte(js)},
+		}))
+	}
+	a, b := page("one"), page("two")
+	if !strings.Contains(a, `"/app.js?v=`) || a == b || a != page("one") {
+		t.Errorf("address must follow the content: %s / %s", a, b)
+	}
+	if !strings.Contains(a, `"/style.css"`) {
+		t.Errorf("missing file must stay as it is: %s", a)
+	}
+}

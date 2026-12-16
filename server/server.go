@@ -17,9 +17,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/hmac"
 	"crypto/sha1"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
@@ -87,17 +89,36 @@ func Handler(cfg Config) http.Handler {
 	mux.HandleFunc("/ws", h.serveWS)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 	files := http.FileServerFS(cfg.Web)
+	index := versionedIndex(cfg.Web)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		// /r/<room> is the same page; the script reads the room from the path.
-		if strings.HasPrefix(r.URL.Path, "/r/") {
-			r2 := r.Clone(r.Context())
-			r2.URL.Path = "/"
-			files.ServeHTTP(w, r2)
+		if r.URL.Path == "/" || strings.HasPrefix(r.URL.Path, "/r/") {
+			http.ServeContent(w, r, "index.html", time.Time{}, bytes.NewReader(index))
 			return
 		}
 		files.ServeHTTP(w, r)
 	})
 	return securityHeaders(mux)
+}
+
+// versionedIndex is index.html with a content hash on the links to the page's
+// own files ("/app.js?v=1a2b..."). Reverse proxies often cache .js and .css
+// for hours whatever we ask; a new address per release gets past them.
+func versionedIndex(web fs.FS) []byte {
+	page, err := fs.ReadFile(web, "index.html")
+	if err != nil {
+		log.Printf("server: %v", err)
+		return nil
+	}
+	for _, name := range []string{"app.js", "style.css", "icon.svg"} {
+		b, err := fs.ReadFile(web, name)
+		if err != nil {
+			continue
+		}
+		sum := sha256.Sum256(b)
+		page = bytes.ReplaceAll(page, []byte(`"/`+name+`"`), fmt.Appendf(nil, `"/%s?v=%x"`, name, sum[:6]))
+	}
+	return page
 }
 
 func securityHeaders(next http.Handler) http.Handler {
