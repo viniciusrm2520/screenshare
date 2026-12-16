@@ -92,10 +92,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .stage-wrap.mini { border-radius: 10px; aspect-ratio: 16 / 9; }
 .stage-wrap video { width: 100%; height: 100%; object-fit: contain; display: block; }
 .stage-wrap:fullscreen { border-radius: 0; }
-/* The same arrow the click will leave (.ping-arrow); 7 4 is its tip. */
-.stage-wrap.pointing video {
-  cursor: url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='34' height='34' viewBox='0 0 24 24' stroke-linecap='round' stroke-linejoin='round'><path d='M5 3l6 17 2.5-7.5L21 10z' fill='none' stroke='%23000' stroke-opacity='.55' stroke-width='4.5'/><path d='M5 3l6 17 2.5-7.5L21 10z' fill='%2314b8a6' fill-opacity='.35' stroke='%2314b8a6' stroke-width='2'/></svg>") 7 4, crosshair;
-}
+/* --point-cursor: the arrow in the viewer's own colour, see pointCursor(). */
+.stage-wrap.pointing video { cursor: var(--point-cursor, crosshair); }
 .stage-wrap.controlling { outline: 2px solid var(--danger); outline-offset: -2px; }
 .stage-wrap.controlling video { cursor: default; touch-action: none; }
 .stage-title {
@@ -120,8 +118,9 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 
 /* Pointers */
 .pings { position: absolute; pointer-events: none; }
-/* Zero-sized at the pointed spot: the arrow's tip, (5,3) in its 24px grid,
-   sits exactly there. */
+/* Zero-sized at the pointed spot. Viewers see an arrow whose tip, (5,3) in its
+   24px grid, sits exactly there; the streamer sees a circle around it, as on
+   their real screen. */
 .ping { position: absolute; width: 0; height: 0; }
 .ping-arrow {
   position: absolute; left: -7.08px; top: -4.25px; width: 34px; height: 34px;
@@ -135,6 +134,13 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
   white-space: nowrap; background: var(--c); color: #0a0b0e;
   font-weight: 700; font-size: 12px; padding: 1px 8px; border-radius: 6px;
 }
+.ping-dot {
+  position: absolute; left: -13px; top: -13px; box-sizing: border-box;
+  width: 26px; height: 26px; border-radius: 50%; border: 4px solid var(--c); box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.45);
+  animation: ping-ring 1s ease-out 3;
+}
+.ping-dot + .ping-name { left: 0; top: 17px; }
+@keyframes ping-ring { from { box-shadow: 0 0 0 0 var(--c); } to { box-shadow: 0 0 0 18px transparent; } }
 @keyframes ping-pulse { 50% { transform: scale(1.15); } }
 
 /* Notices */

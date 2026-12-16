@@ -542,8 +542,20 @@ async function onSignal(from, d) {
 
 // ---------- pointers ----------
 
+// Same drawing as the "Apontar" button.
+const POINTER_ICON = "M5 3l6 17 2.5-7.5L21 10z";
+
+/** The mouse while pointing: the arrow in the colour others see us in. Its
+ *  tip is at 7,4. Browsers that refuse the image get the crosshair. */
+function pointCursor() {
+  const c = hexOf(state.name);
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 24 24" stroke-linecap="round" stroke-linejoin="round"><path d="${POINTER_ICON}" fill="none" stroke="#000" stroke-opacity=".55" stroke-width="4.5"/><path d="${POINTER_ICON}" fill="${c}" fill-opacity=".35" stroke="${c}" stroke-width="2"/></svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}") 7 4, crosshair`;
+}
+
 function setPointMode(on) {
   state.pointMode = on;
+  if (on) $("stage-wrap").style.setProperty("--point-cursor", pointCursor());
   $("tool-point").classList.toggle("on", on);
   $("stage-wrap").classList.toggle("pointing", on && state.ctl !== "active");
 }
@@ -556,9 +568,6 @@ $("remote").addEventListener("click", (e) => {
   const at = fraction($("remote"), e.clientX, e.clientY);
   if (at) send({ t: "ping", stream: state.watching.id, x: at.x, y: at.y });
 });
-
-// Same drawing as the "Apontar" button; the helper draws it on the real screen.
-const POINTER_ICON = "M5 3l6 17 2.5-7.5L21 10z";
 
 function showPing(stream, x, y, from) {
   const name = nameOf(from);
@@ -577,7 +586,10 @@ function showPing(stream, x, y, from) {
     el.style.left = `${x * 100}%`;
     el.style.top = `${y * 100}%`;
     el.style.setProperty("--c", colorOf(name));
-    el.innerHTML = `<svg class="ping-arrow" viewBox="0 0 24 24" aria-hidden="true"><path class="halo" d="${POINTER_ICON}"/><path class="line" d="${POINTER_ICON}"/></svg><span class="ping-name"></span>`;
+    const mark = video === $("preview")
+      ? '<span class="ping-dot"></span>'
+      : `<svg class="ping-arrow" viewBox="0 0 24 24" aria-hidden="true"><path class="halo" d="${POINTER_ICON}"/><path class="line" d="${POINTER_ICON}"/></svg>`;
+    el.innerHTML = `${mark}<span class="ping-name"></span>`;
     el.lastChild.textContent = name;
     layer.append(el);
     setTimeout(() => el.remove(), 3000);
