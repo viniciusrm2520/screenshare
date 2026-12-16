@@ -68,7 +68,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px 1fr; gap: 14px; padding: 14px 16px 16px; }
 .side { min-height: 0; display: flex; flex-direction: column; gap: 14px; }
 
-.people { padding: 14px; flex: 0 1 auto; min-height: 110px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+.people { scrollbar-width: thin; scrollbar-color: var(--line) transparent; padding: 14px; flex: 0 1 auto; min-height: 110px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
 .people h2, .chat h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .people ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .people li {
@@ -98,8 +98,9 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .chat-form input { flex: 1; min-width: 0; }
 .chat-form button { flex: none; width: 40px; padding: 0; display: grid; place-items: center; }
 
-.live-option { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
-.live-option input { width: auto; }
+/* Like .tools, over the streamer's own preview */
+.live-options { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 6px; }
+#board-clear-all { margin-left: auto; }
 
 /* The last messages over the picture, when the streamer turns it on */
 .chat-overlay {
@@ -140,12 +141,13 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
   background: rgba(0, 0, 0, 0.55); font-size: 12.5px;
 }
 .tools { position: absolute; right: 10px; bottom: 10px; display: flex; gap: 6px; }
-.tools button {
+.tools button, .live-options button {
   width: 36px; height: 36px; padding: 0; display: grid; place-items: center;
   background: rgba(10, 14, 22, 0.75); border-color: rgba(255, 255, 255, 0.15);
 }
-.tools button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
-.tools .icon {
+.live-options button { width: 32px; height: 32px; }
+.tools button.on, .live-options button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.tools .icon, .live-options .icon {
   width: 18px; height: 18px;
   fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
 }
@@ -157,8 +159,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 
 /* Whiteboard: covers the picture, see Board.render() */
 .board { position: absolute; pointer-events: none; }
-#board-clear-all { margin-top: 8px; width: 100%; justify-content: center; }
-#board-clear-all[hidden] { display: none; }
+.live-options [hidden] { display: none; }
 
 /* Pointers */
 .pings { position: absolute; pointer-events: none; }
@@ -188,13 +189,32 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .notice button.strong { background: #1a1a1a; color: #fff; border-color: #1a1a1a; }
 
 /* Dialog */
-.dialog { padding: 22px; width: min(420px, calc(100% - 32px)); color: var(--text); }
+.dialog { max-height: calc(100% - 24px); overflow: auto; padding: 22px; width: min(420px, calc(100% - 32px)); color: var(--text); }
 .dialog::backdrop { background: rgba(0, 0, 0, 0.6); }
 .dialog h2 { margin: 0 0 14px; font-size: 18px; }
 .dialog form { display: grid; gap: 12px; }
 .dialog label { display: grid; gap: 6px; color: var(--muted); }
-.dialog label.check { display: flex; align-items: center; gap: 8px; color: var(--text); }
-.dialog label.check input { width: auto; }
+/* On/off switches: checkboxes underneath */
+.switches { display: grid; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+.dialog .switches label {
+  display: flex; align-items: center; gap: 10px; padding: 9px 12px; color: var(--text); font-size: 14px; line-height: 1.3; cursor: pointer;
+}
+.switches label + label { border-top: 1px solid var(--line); }
+.switches label:hover { background: var(--panel-2); }
+.switches span { flex: 1; }
+.switches .icon { flex: none; color: var(--muted); }
+.switches label:has(:checked) .icon { color: var(--accent); }
+.switches input {
+  appearance: none; flex: none; position: relative; width: 38px; height: 22px; padding: 0; margin: 0; cursor: pointer;
+  border: 1px solid var(--muted); border-radius: 999px; background: transparent; transition: background 0.15s, border-color 0.15s;
+}
+.switches input::before {
+  content: ""; position: absolute; left: 3px; top: 3px; width: 14px; height: 14px; border-radius: 50%;
+  background: var(--muted); transition: transform 0.15s, background 0.15s;
+}
+.switches input:checked { background: var(--accent); border-color: var(--accent); }
+.switches input:checked::before { transform: translateX(16px); background: var(--accent-ink); }
+@media (prefers-reduced-motion: reduce) { .switches input, .switches input::before { transition: none; } }
 .advanced { display: grid; grid-template-columns: 1fr 1fr; gap: 10px 12px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
 .advanced[hidden] { display: none; }
 .advanced p { grid-column: 1 / -1; }

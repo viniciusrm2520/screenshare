@@ -3,7 +3,7 @@
 //
 // Signaling goes through the server's /ws as {t:"signal",to,data}; `data.k`:
 //   viewer -> streamer  watch | unwatch | answer | ice | ctlRequest | ctlStop
-//   streamer -> viewer  offer | marks | board | chat | ice | notLive | ctlGranted | ctlDeny | ctlStop
+//   streamer -> viewer  offer | marks | board | draw | chat | ice | notLive | ctlGranted | ctlDeny | ctlStop
 // Remote-control input travels on the "ctl" data channel the streamer opens on
 // each viewer's connection, and is only acted on for the viewer in control.
 
@@ -76,7 +76,7 @@ const state = {
   // Sharing
   media: null,
   viewers: new Map(), // viewer id -> { pc, dc, pending, answered }
-  opts: { pointers: true, control: true },
+  opts: { pointers: true, board: true, control: true, chat: false },
   controller: null,
   prompt: null, // { id, el }
   controlNotice: null,
@@ -355,14 +355,15 @@ $("share-dialog").addEventListener("close", () => {
 async function startShare() {
   saveShareChoice();
   const q = { ...chosenQuality() };
-  state.opts = { pointers: $("share-pointers").checked, control: $("share-control").checked, chat: $("share-chat").checked };
-  $("live-chat").checked = state.opts.chat;
+  state.opts = { pointers: $("share-pointers").checked, board: $("share-board").checked, control: $("share-control").checked, chat: $("share-chat").checked };
   const video = {};
   if (q.height) video.height = { ideal: q.height, max: q.height };
   if (q.fps) video.frameRate = { ideal: q.fps, max: q.fps };
   let media;
   try {
-    media = await navigator.mediaDevices.getDisplayMedia({ video, audio: $("share-audio").checked });
+    // Sound can only be captured from the start: always ask for it, and send
+    // silence while the option is off, so it can be turned on later.
+    media = await navigator.mediaDevices.getDisplayMedia({ video, audio: true });
   } catch (err) {
     if (err?.name !== "NotAllowedError") notice(`Não foi possível capturar a tela: ${err?.message ?? err}`);
     return;
@@ -376,6 +377,7 @@ async function startShare() {
   for (const t of media.getTracks()) t.onended = () => stopShare();
   state.media = media;
   state.quality = q;
+  showLiveOptions();
   $("preview").srcObject = media;
   $("self-preview").hidden = false;
   setShareButton(true);
@@ -383,6 +385,70 @@ async function startShare() {
   renderPeople();
   updateViewerCount();
 }
+
+// The same options of the dialog, over the preview, changed while live.
+const LIVE_OPTIONS = ["audio", "pointers", "board", "control", "chat"];
+
+/** Shows an option's state on its button. */
+function setLiveButton(o, on) {
+  const btn = $(`live-${o}`);
+  btn.classList.toggle("on", on);
+  btn.setAttribute("aria-pressed", on);
+  btn.title = `${btn.getAttribute("aria-label")}: ${on ? "ligado" : "desligado"}`;
+  if (o === "audio") btn.querySelector("path").setAttribute("d", on ? SOUND_ON : SOUND_OFF);
+}
+
+function showLiveOptions() {
+  for (const o of LIVE_OPTIONS) setLiveButton(o, $(`share-${o}`).checked);
+  const sound = state.media.getAudioTracks();
+  for (const t of sound) t.enabled = $("share-audio").checked;
+  // The browser, or the person in its picker, may leave the sound out.
+  $("live-audio").disabled = !sound.length;
+  if (!sound.length) {
+    setLiveButton("audio", false);
+    $("live-audio").title = "O som não foi incluído na captura. Compartilhe de novo e marque o áudio na janela do navegador.";
+  }
+}
+
+const applyLive = {
+  audio(on) {
+    for (const t of state.media.getAudioTracks()) t.enabled = on;
+  },
+  pointers(on) {
+    state.opts.pointers = on;
+    // Off: viewers' pages go on showing the marks over the video.
+    if (on) redrawOnScreen();
+    else helperSend({ type: "clear" });
+    announceMarks();
+  },
+  board(on) {
+    state.opts.board = on;
+    for (const id of state.viewers.keys()) signal(id, { k: "draw", on });
+    if (!on) send({ t: "clear", stream: state.me });
+  },
+  control(on) {
+    state.opts.control = on;
+    if (on) return;
+    if (state.prompt) signal(state.prompt.id, { k: "ctlDeny", reason: "denied" });
+    clearPrompt();
+    endControl("streamer");
+  },
+  chat(on) {
+    state.opts.chat = on;
+    localStorage.setItem(SHARE_CHAT_KEY, on ? "1" : "0");
+    if (!on) helperSend({ type: "chatClear" });
+    announceChat();
+  },
+};
+
+for (const o of LIVE_OPTIONS)
+  $(`live-${o}`).onclick = () => {
+    if (!state.media) return;
+    const on = !$(`live-${o}`).classList.contains("on");
+    setLiveButton(o, on);
+    $(`share-${o}`).checked = on; // the dialog opens the same next time
+    applyLive[o](on);
+  };
 
 function stopShare() {
   if (!state.media) return;
@@ -428,7 +494,7 @@ async function openToViewer(id) {
     for (const enc of p.encodings) enc.maxBitrate = state.quality.kbps * 1000;
     await s.setParameters(p).catch(() => {});
   }
-  signal(id, { k: "offer", sdp: offer.sdp, marks: marksInVideo(), chat: chatForViewers() });
+  signal(id, { k: "offer", sdp: offer.sdp, marks: marksInVideo(), chat: chatForViewers(), draw: state.opts.board });
   sendBoard(id);
   updateViewerCount();
 }
@@ -528,6 +594,7 @@ async function onSignal(from, d) {
     case "offer":
       if (w) w.marksInVideo = !!d.marks;
       if (w) showChatOverlay(!!d.chat);
+      if (w) allowDrawing(d.draw !== false);
       if (w && typeof d.sdp === "string") await acceptOffer(d.sdp).catch(() => stopWatching("Falha ao conectar."));
       break;
     case "marks":
@@ -535,6 +602,9 @@ async function onSignal(from, d) {
       break;
     case "chat":
       if (w) showChatOverlay(!!d.on);
+      break;
+    case "draw":
+      if (w) allowDrawing(!!d.on);
       break;
     case "board":
       if (w && Array.isArray(d.strokes)) for (const s of d.strokes) remoteBoard.add(s.from, s.stroke, s.pts, s.color);
@@ -679,14 +749,6 @@ function addToOverlay(name, text) {
   while (layer.childElementCount > 6) layer.firstElementChild.remove();
   setTimeout(() => el.remove(), 12000);
 }
-
-/** The streamer can change it while live. */
-$("live-chat").onchange = () => {
-  state.opts.chat = $("live-chat").checked;
-  localStorage.setItem(SHARE_CHAT_KEY, state.opts.chat ? "1" : "0");
-  if (!state.opts.chat) helperSend({ type: "chatClear" });
-  announceChat();
-};
 
 document.addEventListener("visibilitychange", () => {
   if (document.hidden || !unread) return;
@@ -866,9 +928,16 @@ function boardOnScreen() {
   return !!(state.media && state.opts.pointers && surface !== "window" && surface !== "browser");
 }
 
+/** The streamer turned the whiteboard on or off. */
+function allowDrawing(on) {
+  state.watching.canDraw = on;
+  $("tool-draw").hidden = !on;
+  if (!on) setDrawMode(false);
+}
+
 function addStroke(stream, from, stroke, pts) {
-  if (stream === state.watching?.id) remoteBoard.add(from, stroke, pts);
-  if (stream === state.me && state.media) {
+  if (stream === state.watching?.id && state.watching.canDraw !== false) remoteBoard.add(from, stroke, pts);
+  if (stream === state.me && state.media && state.opts.board) {
     const isNew = !previewBoard.strokes.has(`${from}:${stroke}`);
     if (!previewBoard.add(from, stroke, pts)) return;
     if (boardOnScreen())
@@ -1104,7 +1173,7 @@ async function allowControl(id) {
     };
     helperSend({ type: "control", on: true, label: `${nameOf(id)} está controlando este PC – aperte Esc para parar`, ...shareShape() });
   });
-  if (!ok || !state.viewers.has(id)) {
+  if (!ok || !state.viewers.has(id) || !state.opts.control) {
     if (ok) helperSend({ type: "control", on: false });
     signal(id, { k: "ctlDeny", reason: "unavailable" });
     if (!ok) notice("Não foi possível iniciar o controle remoto: o ScreenShare da bandeja não respondeu.", { timeout: 7000 });
