@@ -215,6 +215,10 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .switches span { flex: 1; }
 .switches .icon { flex: none; color: var(--muted); }
 .switches label:has(:checked) .icon { color: var(--accent); }
+.dialog .switches label:has(:disabled) { color: var(--muted); cursor: not-allowed; }
+.switches label:has(:disabled):hover { background: none; }
+.switches label:has(:disabled) > * { opacity: 0.5; }
+.switches input:disabled { cursor: not-allowed; }
 .switches input {
   appearance: none; flex: none; position: relative; width: 38px; height: 22px; padding: 0; margin: 0; cursor: pointer;
   border: 1px solid var(--muted); border-radius: 999px; background: transparent; transition: background 0.15s, border-color 0.15s;
@@ -237,4 +241,10 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .lightbox img { max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); border-radius: 8px; cursor: default; }
 .lightbox button { position: absolute; top: 16px; right: 16px; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: rgba(10, 14, 22, 0.75); }
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
+.helper-missing { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13.5px; line-height: 1.4; }
+#helper-get { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+#helper-get[hidden], .helper-missing[hidden] { display: none; }
+#helper-get a { color: var(--accent); }
+#helper-get .download { display: inline-flex; align-items: center; gap: 7px; padding: 8px 14px; border-radius: 10px; background: var(--accent); color: var(--accent-ink); font-weight: 600; text-decoration: none; }
+#helper-get .download:hover { filter: brightness(1.1); }
 .helper-ok { color: #5eead4; }

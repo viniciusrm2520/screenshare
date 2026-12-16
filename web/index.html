@@ -183,7 +183,16 @@
         <label><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg><span>Mostrar o chat na minha tela e na transmissão</span><input type="checkbox" role="switch" id="share-chat"></label>
       </div>
       <p id="helper-status" class="muted small"></p>
-      <p class="muted small">Para marcações e controle, compartilhe a <b>tela inteira</b> e deixe o ScreenShare aberto na bandeja.</p>
+      <div id="helper-missing" class="helper-missing">
+        <p><b>Marcações na sua tela e controle remoto precisam do programa ScreenShare aberto neste computador.</b> Sem ele, o chat aparece só para quem assiste.</p>
+        <div id="helper-get">
+          <a class="download" href="https://github.com/viniciusrm2520/screenshare/releases/latest/download/screenshare.exe"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10.5l5 5 5-5M4 20h16"/></svg><span>Baixar para Windows</span></a>
+          <a class="small" href="https://github.com/viniciusrm2520/screenshare/releases/latest" target="_blank" rel="noopener noreferrer">Ver a última versão no GitHub</a>
+          <p class="muted small">Já baixou? Abra o programa: as opções são liberadas sozinhas em alguns segundos.</p>
+        </div>
+        <p id="helper-windows-only" class="muted small" hidden>Por enquanto, o programa só existe para Windows.</p>
+      </div>
+      <p id="helper-hint" class="muted small" hidden>Para marcações e controle, compartilhe a <b>tela inteira</b> e deixe o ScreenShare aberto na bandeja.</p>
       <div class="dialog-buttons">
         <button value="cancel">Cancelar</button>
         <button value="go" class="primary with-icon"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 4h18v12H3zM8 20h8M12 16v4"/></svg><span>Transmitir</span></button>

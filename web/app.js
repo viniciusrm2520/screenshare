@@ -363,12 +363,16 @@ function setShareButton(live) {
   btn.classList.toggle("stop", live);
 }
 
-$("share-btn").onclick = () => {
+$("share-btn").onclick = async () => {
   if (state.media) {
     stopShare();
     return;
   }
   connectHelper();
+  // The local app answers at once: wait a moment, rather than flash the
+  // "not found" message at those who have it.
+  for (let i = 0; i < 15 && !state.helperInfo; i++) await new Promise((r) => setTimeout(r, 20));
+  if (state.media || $("share-dialog").open) return; // clicked twice
   updateHelperStatus();
   loadShareChoice();
   $("share-dialog").showModal();
@@ -422,6 +426,10 @@ function setLiveButton(o, on) {
   btn.setAttribute("aria-pressed", on);
   btn.title = `${btn.getAttribute("aria-label")}: ${on ? "ligado" : "desligado"}`;
   if (o === "audio") btn.querySelector("path").setAttribute("d", on ? SOUND_ON : SOUND_OFF);
+  if (o === "pointers" || o === "control") {
+    btn.disabled = $(`share-${o}`).disabled;
+    if (btn.disabled) btn.title = `${btn.getAttribute("aria-label")}: abra o ScreenShare neste computador para usar`;
+  }
 }
 
 function showLiveOptions() {
@@ -1310,15 +1318,33 @@ function helperSend(msg) {
 }
 
 function updateHelperStatus() {
-  const el = $("helper-status");
   const h = state.helperInfo;
-  if (!h) {
-    el.className = "muted small";
-    el.textContent = "ScreenShare (bandeja) não encontrado neste computador: marcações, chat na sua tela e controle remoto ficam desligados.";
-  } else {
+  const el = $("helper-status");
+  el.hidden = !h;
+  $("helper-hint").hidden = !h;
+  $("helper-missing").hidden = !!h;
+  const windows = /Windows/.test(navigator.userAgent);
+  $("helper-get").hidden = !windows;
+  $("helper-windows-only").hidden = windows;
+  if (h) {
     el.className = "small helper-ok";
     el.textContent = `ScreenShare ${h.version} conectado${h.overlay ? " · marcações" : ""}${h.chat ? " · chat na tela" : ""}${h.control ? " · controle remoto" : ""}.`;
   }
+  setHelperOption("pointers", !!h?.overlay);
+  setHelperOption("control", !!h?.control);
+}
+
+/** An option that does nothing without the local app: off and locked while it
+ *  is missing, then back to what the person had chosen. */
+function setHelperOption(o, available) {
+  const box = $(`share-${o}`);
+  if (box.disabled === !available) return;
+  if (!available) box.dataset.wanted = box.checked ? "1" : "";
+  box.checked = available && box.dataset.wanted === "1";
+  box.disabled = !available;
+  if (!state.media) return;
+  state.opts[o] = box.checked;
+  setLiveButton(o, box.checked);
 }
 
 // ---------- remote control: streamer side ----------
