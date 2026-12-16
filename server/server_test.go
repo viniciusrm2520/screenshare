@@ -1,8 +1,13 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"image"
+	"image/png"
+	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -238,5 +243,119 @@ func TestChat(t *testing.T) {
 	c.send(map[string]any{"t": "join", "room": "y", "name": "Caio"})
 	if w := c.next(); len(w["chat"].([]any)) != 0 {
 		t.Fatalf("history leaked to another room: %v", w["chat"])
+	}
+}
+
+func testPNG(w, h int) []byte {
+	m := image.NewRGBA(image.Rect(0, 0, w, h))
+	for i := range m.Pix {
+		m.Pix[i] = byte(rand.Uint32()) // doesn't compress
+	}
+	var b bytes.Buffer
+	png.Encode(&b, m)
+	return b.Bytes()
+}
+
+func post(t *testing.T, srv *httptest.Server, token string, body []byte) (int, string) {
+	t.Helper()
+	req, _ := http.NewRequest("POST", srv.URL+"/img", bytes.NewReader(body))
+	req.Header.Set("X-Upload", token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out struct{ ID string }
+	json.NewDecoder(res.Body).Decode(&out)
+	return res.StatusCode, out.ID
+}
+
+func TestChatImage(t *testing.T) {
+	srv := newServer(t)
+	a, c := dial(t, srv), dial(t, srv)
+	a.send(map[string]any{"t": "join", "room": "x", "name": "Ana"})
+	token := a.next()["upload"].(string)
+	c.send(map[string]any{"t": "join", "room": "y", "name": "Caio"})
+	other := c.next()["upload"].(string)
+
+	pic := testPNG(30, 20)
+	if code, _ := post(t, srv, "nope", pic); code != http.StatusForbidden {
+		t.Fatalf("bad token: %d", code)
+	}
+	if code, _ := post(t, srv, token, []byte("<svg onload=alert(1)>")); code != http.StatusUnsupportedMediaType {
+		t.Fatalf("not an image: %d", code)
+	}
+	if code, _ := post(t, srv, token, make([]byte, maxImageBytes+1)); code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("too large: %d", code)
+	}
+	code, id := post(t, srv, token, pic)
+	if code != 200 || id == "" {
+		t.Fatalf("upload: %d %q", code, id)
+	}
+	if code, _ := post(t, srv, token, pic); code != http.StatusTooManyRequests {
+		t.Fatalf("over the limit: %d", code)
+	}
+
+	a.send(map[string]any{"t": "chat", "img": "unknown"}) // dropped
+	a.send(map[string]any{"t": "chat", "img": id})
+	m := a.next()
+	img, _ := m["img"].(map[string]any)
+	if m["t"] != "chat" || img["id"] != id || img["w"] != 30.0 || img["h"] != 20.0 {
+		t.Fatalf("chat: %v", m)
+	}
+	get := func() (int, string, []byte) {
+		res, err := http.Get(srv.URL + "/img/" + id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		b, _ := io.ReadAll(res.Body)
+		return res.StatusCode, res.Header.Get("Content-Type"), b
+	}
+	if code, kind, b := get(); code != 200 || kind != "image/png" || !bytes.Equal(b, pic) {
+		t.Fatalf("get: %d %s", code, kind)
+	}
+
+	// Another room can't post it, and it goes away with its own.
+	c.send(map[string]any{"t": "chat", "img": id})
+	c.send(map[string]any{"t": "chat", "text": "oi"})
+	if m := c.next(); m["text"] != "oi" || m["img"] != nil {
+		t.Fatalf("image crossed rooms: %v", m)
+	}
+	a.c.CloseNow()
+	for i := 0; ; i++ {
+		if code, _, _ := get(); code == http.StatusNotFound {
+			break
+		}
+		if i > 100 {
+			t.Fatal("image outlived its room")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	if code, _ := post(t, srv, token, pic); code != http.StatusForbidden {
+		t.Fatalf("token outlived its person: %d", code)
+	}
+	if code, _ := post(t, srv, other, pic); code != 200 {
+		t.Fatalf("other room: %d", code)
+	}
+}
+
+func TestRoomImagesCapped(t *testing.T) {
+	h := &hub{images: map[string]*chatImage{}, uploads: map[string]uploader{}}
+	rm, p := &room{}, &peer{}
+	h.uploads["t"] = uploader{rm, p}
+	pic := testPNG(500, 500) // almost 1 MB
+	for i := range 30 {
+		p.images = nil
+		r := httptest.NewRequest("POST", "/img", bytes.NewReader(pic))
+		r.Header.Set("X-Upload", "t")
+		w := httptest.NewRecorder()
+		h.postImage(w, r)
+		if w.Code != 200 {
+			t.Fatalf("image %d: %d", i, w.Code)
+		}
+	}
+	if rm.imageBytes > maxRoomImages || rm.imageBytes != h.imageBytes || len(rm.images) != len(h.images) || len(rm.images) == 30 {
+		t.Fatalf("room %d bytes, all %d, %d/%d images", rm.imageBytes, h.imageBytes, len(rm.images), len(h.images))
 	}
 }

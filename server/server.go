@@ -5,7 +5,7 @@
 // WebSocket protocol on /ws (JSON text frames):
 //
 //	client -> server  {"t":"join","room":"sala","name":"Ana"}
-//	server -> client  {"t":"welcome","id":3,"peers":[{"id":1,"name":"Bia","live":true}],"ice":[...],"chat":[...]}
+//	server -> client  {"t":"welcome","id":3,"peers":[{"id":1,"name":"Bia","live":true}],"ice":[...],"chat":[...],"upload":"<token>"}
 //	server -> others  {"t":"joined","peer":{"id":3,"name":"Ana","live":false}}
 //	server -> others  {"t":"left","id":3}
 //	client -> server  {"t":"live","on":true}             (started / stopped sharing)
@@ -20,12 +20,16 @@
 //	server -> room    {"t":"clear","from":3,"stream":1}
 //	client -> server  {"t":"chat","text":"oi"}
 //	server -> room    {"t":"chat","from":3,"name":"Ana","text":"oi","at":1700000000000}  (sender too)
+//
+// A chat message may carry an image sent before to POST /img (see images.go):
+// "img":"<id>" from the client, "img":{"id":"..","w":800,"h":600} to the room.
 package server
 
 import (
 	"bytes"
 	"context"
 	"crypto/hmac"
+	"crypto/rand"
 	"crypto/sha1"
 	"crypto/sha256"
 	"encoding/base64"
@@ -82,11 +86,17 @@ type peer struct {
 	pings []time.Time
 	draws []time.Time
 	chats []time.Time
+
+	images    []time.Time
+	uploading bool
 }
 
 type room struct {
 	peers map[int]*peer
 	chat  []chatMsg
+
+	images     []*chatImage // oldest first
+	imageBytes int
 }
 
 // chatMsg carries the name, since its author may be gone when it is read.
@@ -96,6 +106,8 @@ type chatMsg struct {
 	Name string `json:"name"`
 	Text string `json:"text"`
 	At   int64  `json:"at"` // Unix ms
+
+	Img *chatImage `json:"img,omitempty"`
 }
 
 type hub struct {
@@ -103,13 +115,19 @@ type hub struct {
 	rooms  map[string]*room
 	nextID int
 	cfg    Config
+
+	uploads    map[string]uploader // by token
+	images     map[string]*chatImage
+	imageBytes int
 }
 
 // Handler returns the HTTP handler: the page, /ws and /healthz.
 func Handler(cfg Config) http.Handler {
-	h := &hub{rooms: map[string]*room{}, cfg: cfg}
+	h := &hub{rooms: map[string]*room{}, cfg: cfg, uploads: map[string]uploader{}, images: map[string]*chatImage{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/ws", h.serveWS)
+	mux.HandleFunc("POST /img", h.postImage)
+	mux.HandleFunc("GET /img/{id}", h.getImage)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.Write([]byte("ok")) })
 	files := http.FileServerFS(cfg.Web)
 	index := versionedIndex(cfg.Web)
@@ -218,6 +236,7 @@ type inMsg struct {
 	Stroke int             `json:"stroke"`
 	Pts    []float64       `json:"pts"`
 	Text   string          `json:"text"`
+	Img    string          `json:"img"`
 }
 
 type peerInfo struct {
@@ -287,11 +306,13 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	}
 	chat := append([]chatMsg{}, rm.chat...)
 	rm.peers[p.id] = p
+	token := rand.Text()
+	h.uploads[token] = uploader{rm, p}
 	h.broadcastLocked(rm, p.id, mustJSON(map[string]any{"t": "joined", "peer": peerInfo{p.id, p.name, false}}))
 	h.mu.Unlock()
 	log.Printf("server: %q joined %q as #%d", name, roomName, p.id)
 
-	p.out <- mustJSON(map[string]any{"t": "welcome", "id": p.id, "peers": others, "ice": h.iceServers(), "chat": chat})
+	p.out <- mustJSON(map[string]any{"t": "welcome", "id": p.id, "peers": others, "ice": h.iceServers(), "chat": chat, "upload": token})
 
 	// Writer.
 	go func() {
@@ -344,9 +365,13 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 
 	h.mu.Lock()
 	delete(rm.peers, p.id)
+	delete(h.uploads, token)
 	h.broadcastLocked(rm, p.id, mustJSON(map[string]any{"t": "left", "id": p.id}))
 	if len(rm.peers) == 0 {
 		delete(h.rooms, roomName)
+		for len(rm.images) > 0 {
+			h.dropImageLocked(rm)
+		}
 	}
 	h.mu.Unlock()
 	c.Close(websocket.StatusNormalClosure, "")
@@ -376,10 +401,11 @@ func (h *hub) handle(rm *room, p *peer, m inMsg) {
 		h.broadcastLocked(rm, -1, mustJSON(map[string]any{"t": "ping", "from": p.id, "stream": m.Stream, "x": m.X, "y": m.Y}))
 	case "chat":
 		text := clean(m.Text, maxChatLen)
-		if text == "" || !allow(&p.chats, chatsPerWindow) {
+		img := rm.image(m.Img)
+		if (text == "" && img == nil) || !allow(&p.chats, chatsPerWindow) {
 			return
 		}
-		msg := chatMsg{"chat", p.id, p.name, text, time.Now().UnixMilli()}
+		msg := chatMsg{"chat", p.id, p.name, text, time.Now().UnixMilli(), img}
 		if rm.chat = append(rm.chat, msg); len(rm.chat) > chatHistory {
 			rm.chat = rm.chat[1:]
 		}

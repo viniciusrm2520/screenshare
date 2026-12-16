@@ -264,6 +264,7 @@ function onServer(m) {
   switch (m.t) {
     case "welcome":
       state.me = m.id;
+      state.upload = m.upload;
       state.ice = m.ice ?? [];
       state.peers = new Map(m.peers.map((p) => [p.id, p]));
       $("lobby").hidden = true;
@@ -700,7 +701,7 @@ function withLinks(text) {
   return out;
 }
 
-function addChat({ from, name, text, at }, old = false) {
+function addChat({ from, name, text, at, img }, old = false) {
   const log = $("chat-log");
   $("chat-empty")?.remove();
   const el = document.createElement("div");
@@ -713,18 +714,132 @@ function addChat({ from, name, text, at }, old = false) {
   const body = document.createElement("span");
   body.append(...withLinks(text));
   el.append(who, when, body);
+  if (img) el.append(chatImage(img, name));
+  // Where only words fit: over the picture and on the streamer's screen.
+  const words = !img ? text : text ? `[imagem] ${text}` : "enviou uma imagem";
   log.append(el);
   while (log.childElementCount > CHAT_LINES) log.firstElementChild.remove();
   // Follow new messages, unless the person scrolled up to read.
   if (from === state.me) chatFollow = true;
   if (chatFollow) log.scrollTop = log.scrollHeight;
-  if (!old) addToOverlay(name, text);
-  if (!old && chatOnScreen()) helperSend({ type: "chat", name, text, color: hexOf(name), ...shareShape() });
+  if (!old) addToOverlay(name, words);
+  if (!old && chatOnScreen()) helperSend({ type: "chat", name, text: words, color: hexOf(name), ...shareShape() });
   // The streamer is usually in another window: count on the tab's title.
   if (!old && document.hidden) {
     unread++;
     updateTitle();
   }
+}
+
+// ---------- chat images ----------
+
+const IMAGE_MAX_BYTES = 1000 * 1000; // the server takes 1 MiB
+const IMAGE_MAX_SIDE = 2560;
+let attached = null; // { blob, url }: pasted, not sent yet
+let chatSending = false;
+
+/** The small picture in a message; a click opens it. */
+function chatImage({ id, w, h }, name) {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "chat-img";
+  btn.title = "Abrir imagem";
+  btn.setAttribute("aria-label", `Abrir imagem de ${name}`);
+  const img = document.createElement("img");
+  img.width = w; // known in advance: the log doesn't jump when it loads
+  img.height = h;
+  img.alt = "";
+  img.src = `/img/${encodeURIComponent(id)}`;
+  img.onerror = () => {
+    const gone = document.createElement("span");
+    gone.className = "muted small";
+    gone.textContent = "Imagem não está mais disponível.";
+    btn.replaceWith(gone);
+  };
+  btn.append(img);
+  btn.onclick = () => {
+    $("lightbox-img").src = img.src;
+    $("lightbox-img").alt = `Imagem enviada por ${name}`;
+    $("lightbox").showModal();
+  };
+  return btn;
+}
+
+$("lightbox").onclick = (e) => {
+  if (e.target !== $("lightbox-img")) $("lightbox").close();
+};
+
+/** Any image the browser opens, as a WebP (or JPEG) the server takes. */
+async function shrinkImage(file) {
+  const bmp = await createImageBitmap(file);
+  const canvas = document.createElement("canvas");
+  const g = canvas.getContext("2d");
+  let scale = Math.min(1, IMAGE_MAX_SIDE / Math.max(bmp.width, bmp.height));
+  try {
+    for (let i = 0; i < 8; i++, scale *= 0.7) {
+      canvas.width = Math.max(1, Math.round(bmp.width * scale));
+      canvas.height = Math.max(1, Math.round(bmp.height * scale));
+      g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      for (const q of [0.9, 0.75, 0.6]) {
+        let blob = await new Promise((r) => canvas.toBlob(r, "image/webp", q));
+        if (blob?.type !== "image/webp") { // Safari can't write WebP
+          g.globalCompositeOperation = "destination-over"; // JPEG has no transparency
+          g.fillStyle = "#fff";
+          g.fillRect(0, 0, canvas.width, canvas.height);
+          g.globalCompositeOperation = "source-over";
+          blob = await new Promise((r) => canvas.toBlob(r, "image/jpeg", q));
+        }
+        if (blob && blob.size <= IMAGE_MAX_BYTES) return blob;
+      }
+    }
+  } finally {
+    bmp.close();
+  }
+  throw new Error("image too large");
+}
+
+function attach(blob) {
+  if (attached) URL.revokeObjectURL(attached.url);
+  attached = blob && { blob, url: URL.createObjectURL(blob) };
+  $("chat-attach").hidden = !attached;
+  if (attached) $("chat-attach-img").src = attached.url;
+  else $("chat-attach-img").removeAttribute("src");
+}
+
+$("chat-attach-remove").onclick = () => {
+  attach(null);
+  $("chat-input").focus();
+};
+
+// Ctrl+V anywhere in the room. While controlling a screen the keys go there,
+// and the browser never gets to paste.
+document.addEventListener("paste", async (e) => {
+  if ($("room").hidden || document.querySelector("dialog[open]")) return;
+  const file = [...(e.clipboardData?.files ?? [])].find((f) => f.type.startsWith("image/"));
+  // Spreadsheets and the like copy a picture along with the text: text wins.
+  if (!file || e.clipboardData.getData("text/plain")) return;
+  e.preventDefault();
+  if (chatSending) return;
+  try {
+    attach(await shrinkImage(file));
+    $("chat-input").focus();
+  } catch {
+    notice("Não deu para abrir essa imagem.", { timeout: 4000 });
+  }
+});
+
+/** Uploads the image and returns its id, or null after telling why not. */
+async function uploadImage(blob) {
+  let status = 0;
+  try {
+    const res = await fetch("/img", { method: "POST", headers: { "X-Upload": state.upload ?? "" }, body: blob });
+    if (res.ok) return (await res.json()).id;
+    status = res.status;
+  } catch { /* offline */ }
+  notice(status === 429 ? "Muitas imagens seguidas. Espere um instante."
+    : status === 507 ? "O servidor está sem espaço para imagens agora."
+    : "Não deu para enviar a imagem. Tente de novo.", { timeout: 4000 });
+  return null;
 }
 
 // Scrolling up stops following; a resize of the panel must not.
@@ -776,11 +891,11 @@ document.addEventListener("visibilitychange", () => {
   updateTitle();
 });
 
-$("chat-form").addEventListener("submit", (e) => {
+$("chat-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   const input = $("chat-input");
   const text = input.value.trim();
-  if (!text || state.ws?.readyState !== WebSocket.OPEN) return;
+  if ((!text && !attached) || chatSending || state.ws?.readyState !== WebSocket.OPEN) return;
   const now = Date.now();
   chatSent = chatSent.filter((t) => now - t < 3500);
   if (chatSent.length >= CHAT_BURST) {
@@ -788,8 +903,20 @@ $("chat-form").addEventListener("submit", (e) => {
     return; // the text stays in the field
   }
   chatSent.push(now);
-  send({ t: "chat", text });
-  input.value = "";
+  if (attached) {
+    chatSending = true;
+    $("chat-attach").classList.add("sending");
+    const img = await uploadImage(attached.blob);
+    $("chat-attach").classList.remove("sending");
+    chatSending = false;
+    if (!img) return; // both stay, to try again
+    attach(null);
+    send({ t: "chat", text, img });
+  } else {
+    send({ t: "chat", text });
+  }
+  // Unless more was typed while the image went up.
+  if (input.value.trim() === text) input.value = "";
 });
 
 // ---------- pointers ----------
