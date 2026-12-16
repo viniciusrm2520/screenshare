@@ -4,7 +4,8 @@
 //
 // Protocol (JSON text frames):
 //
-//	helper -> page  {"type":"hello","version":"..","overlay":true,"control":true}
+//	helper -> page  {"type":"hello","version":"..","overlay":true,"control":true,"marksInVideo":true}
+//	                (marksInVideo: pointers drawn here show up in a shared screen)
 //	page -> helper  {"type":"overlay","x":..,"y":..,"name":"Ana","color":"#22aa88","aspect":1.78,"thumb":"<base64>"}
 //	page -> helper  {"type":"control","on":true,"aspect":..,"thumb":..,"label":"Ana controla este PC"}
 //	helper -> page  {"type":"control","on":true} | {"type":"control","on":false,"reason":".."}
@@ -152,7 +153,7 @@ func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opt
 			}
 		}
 	}()
-	notify(fmt.Sprintf(`{"type":"hello","version":%q,"overlay":%v,"control":%v}`, opts.Version, p.overlay, p.control))
+	notify(fmt.Sprintf(`{"type":"hello","version":%q,"overlay":%v,"control":%v,"marksInVideo":%v}`, opts.Version, p.overlay, p.control, p.overlay))
 
 	var pings []time.Time
 	for {

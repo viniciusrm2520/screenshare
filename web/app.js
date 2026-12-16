@@ -3,7 +3,7 @@
 //
 // Signaling goes through the server's /ws as {t:"signal",to,data}; `data.k`:
 //   viewer -> streamer  watch | unwatch | answer | ice | ctlRequest | ctlStop
-//   streamer -> viewer  offer | ice | notLive | ctlGranted | ctlDeny | ctlStop
+//   streamer -> viewer  offer | marks | ice | notLive | ctlGranted | ctlDeny | ctlStop
 // Remote-control input travels on the "ctl" data channel the streamer opens on
 // each viewer's connection, and is only acted on for the viewer in control.
 
@@ -409,7 +409,7 @@ async function openToViewer(id) {
     for (const enc of p.encodings) enc.maxBitrate = state.quality.kbps * 1000;
     await s.setParameters(p).catch(() => {});
   }
-  signal(id, { k: "offer", sdp: offer.sdp });
+  signal(id, { k: "offer", sdp: offer.sdp, marks: marksInVideo() });
   updateViewerCount();
 }
 
@@ -501,7 +501,11 @@ async function onSignal(from, d) {
       break;
     // We watch:
     case "offer":
+      if (w) w.marksInVideo = !!d.marks;
       if (w && typeof d.sdp === "string") await acceptOffer(d.sdp).catch(() => stopWatching("Falha ao conectar."));
+      break;
+    case "marks":
+      if (w) w.marksInVideo = !!d.on;
       break;
     case "notLive":
       if (w) stopWatching("Essa pessoa não está transmitindo.");
@@ -569,12 +573,24 @@ $("remote").addEventListener("click", (e) => {
   if (at) send({ t: "ping", stream: state.watching.id, x: at.x, y: at.y });
 });
 
+/** Our helper's circles are already in the video we send: a whole screen is
+ *  shared and the helper says it draws into it. The page then adds none. */
+function marksInVideo() {
+  return !!(state.opts?.pointers && state.helperInfo?.marksInVideo
+    && state.media?.getVideoTracks()[0]?.getSettings().displaySurface === "monitor");
+}
+
+function announceMarks() {
+  if (!state.media) return;
+  for (const id of state.viewers.keys()) signal(id, { k: "marks", on: marksInVideo() });
+}
+
 function showPing(stream, x, y, from) {
   const name = nameOf(from);
   const targets = [];
-  if (stream === state.watching?.id) targets.push([$("remote"), $("remote-pings")]);
+  if (stream === state.watching?.id && !state.watching.marksInVideo) targets.push([$("remote"), $("remote-pings")]);
   if (stream === state.me && state.media) {
-    targets.push([$("preview"), $("preview-pings")]);
+    if (!marksInVideo() || from === state.me) targets.push([$("preview"), $("preview-pings")]);
     if (from !== state.me && state.opts.pointers) helperSend({ type: "overlay", x, y, name, color: hexOf(name), ...shareShape() });
   }
   for (const [video, layer] of targets) {
@@ -586,10 +602,7 @@ function showPing(stream, x, y, from) {
     el.style.left = `${x * 100}%`;
     el.style.top = `${y * 100}%`;
     el.style.setProperty("--c", colorOf(name));
-    const mark = video === $("preview")
-      ? '<span class="ping-dot"></span>'
-      : `<svg class="ping-arrow" viewBox="0 0 24 24" aria-hidden="true"><path class="halo" d="${POINTER_ICON}"/><path class="line" d="${POINTER_ICON}"/></svg>`;
-    el.innerHTML = `${mark}<span class="ping-name"></span>`;
+    el.innerHTML = '<span class="ping-dot"></span><span class="ping-name"></span>';
     el.lastChild.textContent = name;
     layer.append(el);
     setTimeout(() => el.remove(), 3000);
@@ -625,6 +638,7 @@ function connectHelper() {
     if (m.type === "hello") {
       state.helperInfo = m;
       updateHelperStatus();
+      announceMarks();
     } else if (m.type === "control") {
       state.helperReply?.(!!m.on, m.reason);
     } else if (m.type === "controlEnded") {
@@ -636,6 +650,7 @@ function connectHelper() {
       state.helper = null;
       state.helperInfo = null;
       updateHelperStatus();
+      announceMarks();
       endControl("stopped");
       clearTimeout(helperRetry);
       helperRetry = setTimeout(connectHelper, 5000);

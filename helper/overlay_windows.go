@@ -19,7 +19,8 @@ import (
 
 // Overlay draws viewers' pointers and the remote-control banner on the
 // streamer's real screen. Each one is a small layered window: topmost,
-// click-through, never activated, and left out of screen captures where
+// click-through, never activated. Markers are part of the shared picture, so
+// viewers see them there; the banner is left out of screen captures where
 // Windows supports it. One dedicated OS thread owns them all.
 type Overlay struct {
 	thread uint32
@@ -184,8 +185,6 @@ func createLayered(x, y, w, h int32) uintptr {
 }
 
 func show(hwnd uintptr) {
-	// Visible to the streamer, left out of the capture (Windows 10 2004+).
-	procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture)
 	procShowWindow.Call(hwnd, swShowNoActivate)
 }
 
@@ -283,6 +282,8 @@ func (o *Overlay) setBanner(mon rect, s float64, text string) {
 	dc.SetRGB(1, 1, 1)
 	dc.DrawStringAnchored(text, float64(w)/2, float64(h)/2, 0.5, 0.35)
 	present(hwnd, origin, w, h, dc.Image().(*image.RGBA))
+	// For the streamer only (Windows may refuse: then viewers see it too).
+	procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture)
 	show(hwnd)
 	banner = hwnd
 }
