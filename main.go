@@ -37,15 +37,22 @@ import (
 	"screenshare/tray"
 )
 
-const version = "0.2.0"
+const version = "0.2.1"
 
 //go:embed web
 var webFiles embed.FS
 
+// defaultSite is opened when screenshare.json names no site; localSite, as
+// the site, means one served from this computer.
+const (
+	defaultSite = "https://screenshare.viniciusrodrigues.dev.br"
+	localSite   = "local"
+)
+
 // fileConfig is screenshare.json next to the executable.
 type fileConfig struct {
-	// The hosted site, e.g. "https://tela.example.com". Empty: a local
-	// server on LocalPort serves the site from this computer.
+	// The hosted site, e.g. "https://tela.example.com". Empty: defaultSite.
+	// "local": a local server on LocalPort serves it from this computer.
 	Site      string `json:"site"`
 	LocalPort int    `json:"localPort"`
 	// Modo Servidor, the tray checkbox: saved on each click.
@@ -128,8 +135,8 @@ func main() {
 				tray.PromptText("ScreenShare", "O screenshare.json tem um erro e não pode ser salvo. Corrija o arquivo e tente de novo.", err.Error(), "")
 				return
 			}
-			label := fmt.Sprintf("URL do site, por exemplo https://tela.seudominio.com\nDeixe vazio para usar o site local (http://localhost:%d).", or0(cur.LocalPort, 8090))
-			value, errText := cur.Site, ""
+			label := fmt.Sprintf("URL do site, por exemplo https://tela.seudominio.com\nVazio: site padrão. \"local\": neste PC (http://localhost:%d).", or0(cur.LocalPort, 8090))
+			value, errText := or(cur.Site, defaultSite), ""
 			for {
 				v, ok := tray.PromptText("ScreenShare – URL do site", label, value, errText)
 				if !ok {
@@ -198,7 +205,7 @@ func loadConfig(dir string) (fileConfig, error) {
 	b, err := os.ReadFile(filepath.Join(dir, "screenshare.json"))
 	if err != nil {
 		// First run: leave a template to fill in.
-		tmpl := fileConfig{LocalPort: 8090, Server: serverSettings{Addr: ":8080"}}
+		tmpl := fileConfig{Site: defaultSite, LocalPort: 8090, Server: serverSettings{Addr: ":8080"}}
 		saveConfig(dir, tmpl)
 		return tmpl, nil
 	}
@@ -215,11 +222,15 @@ func saveConfig(dir string, fc fileConfig) error {
 }
 
 // cleanSite checks a site typed in the tray dialog and keeps only its
-// origin, which is what the helper compares. Empty means the local site.
+// origin, which is what the helper compares. Empty (the default site) and
+// "local" are kept as they are.
 func cleanSite(v string) (string, error) {
 	v = strings.TrimSpace(v)
 	if v == "" {
 		return "", nil
+	}
+	if strings.EqualFold(v, localSite) {
+		return localSite, nil
 	}
 	if !strings.Contains(v, "://") {
 		v = "https://" + v
@@ -241,8 +252,8 @@ func or0(v, def int) int {
 	return def
 }
 
-// siteCtl is the site the tray opens and the helper trusts. With no site
-// configured it also runs the local one on localhost.
+// siteCtl is the site the tray opens and the helper trusts. For
+// "local" it also runs that site on localhost.
 type siteCtl struct {
 	ctx    context.Context
 	web    fs.FS
@@ -262,8 +273,8 @@ func (c *siteCtl) set(site string, localPort int) {
 		<-c.done
 		c.cancel = nil
 	}
-	site = strings.TrimRight(strings.TrimSpace(site), "/")
-	if site == "" {
+	site = or(strings.TrimRight(strings.TrimSpace(site), "/"), defaultSite)
+	if strings.EqualFold(site, localSite) {
 		addr := fmt.Sprintf("127.0.0.1:%d", or0(localPort, 8090))
 		site = "http://localhost:" + addr[strings.LastIndex(addr, ":")+1:]
 		ctx, cancel := context.WithCancel(c.ctx)

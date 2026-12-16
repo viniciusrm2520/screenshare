@@ -61,7 +61,7 @@ func TestServerCtlError(t *testing.T) {
 func TestConfigSaveKeepsFields(t *testing.T) {
 	dir := t.TempDir()
 	fc, err := loadConfig(dir) // writes the template
-	if err != nil || fc.Server.Addr != ":8080" {
+	if err != nil || fc.Server.Addr != ":8080" || fc.Site != defaultSite {
 		t.Fatalf("template: %+v %v", fc, err)
 	}
 	fc.Site = "https://tela.example.com"
@@ -79,6 +79,7 @@ func TestCleanSite(t *testing.T) {
 	for in, want := range map[string]string{
 		"":                                "",
 		"  ":                              "",
+		"Local":                           "local",
 		"tela.example.com":                "https://tela.example.com",
 		"https://Tela.Example.com/":       "https://tela.example.com",
 		"https://tela.example.com/r/sala": "https://tela.example.com",
@@ -100,7 +101,7 @@ func TestSiteCtlLocalOnOff(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	c := &siteCtl{ctx: ctx, web: web}
-	c.set("", 18098)
+	c.set("local", 18098)
 	if c.get() != "http://localhost:18098" {
 		t.Fatalf("site %q", c.get())
 	}
@@ -109,6 +110,10 @@ func TestSiteCtlLocalOnOff(t *testing.T) {
 	if c.get() != "https://tela.example.com" || healthy("127.0.0.1:18098") {
 		t.Fatalf("site %q, local still serving: %v", c.get(), healthy("127.0.0.1:18098"))
 	}
-	c.set("", 18098) // back to local on the same port
+	c.set("local", 18098) // back to local on the same port
 	waitFor(t, "local site up again", func() bool { return healthy("127.0.0.1:18098") })
+	c.set("", 18098)
+	if c.get() != defaultSite || healthy("127.0.0.1:18098") {
+		t.Fatalf("empty: site %q, want the default", c.get())
+	}
 }

@@ -26,13 +26,13 @@ Tudo vem em um executável Go.
 1. Rode `screenshare.exe`. Na primeira execução ele cria um `screenshare.json` ao lado do exe:
 
    ```json
-   { "site": "", "localPort": 8090 }
+   { "site": "https://screenshare.viniciusrodrigues.dev.br", "localPort": 8090 }
    ```
 
-   - `site` vazio: o site roda nesta máquina em `http://localhost:8090`. Serve para testar, mas só acessível neste PC.
-   - `site` preenchido (ex. `"https://tela.seudominio.com"`): abre o site hospedado.
+   - `site` com uma URL (ex. `"https://tela.seudominio.com"`): abre esse site. Vazio usa o padrão, `https://screenshare.viniciusrodrigues.dev.br`.
+   - `site` igual a `"local"`: o site roda nesta máquina em `http://localhost:8090`. Serve para testar, mas só acessível neste PC.
 
-   Para trocar sem editar o arquivo, use **Alterar URL do site…** na bandeja. A janela mostra a URL atual, e vazio volta para o site local. A mudança é salva no `screenshare.json` e vale na hora, sem reiniciar.
+   Para trocar sem editar o arquivo, use **Alterar URL do site…** na bandeja. A janela mostra a URL atual, vazio volta para o site padrão e `local` usa o site deste PC. A mudança é salva no `screenshare.json` e vale na hora, sem reiniciar.
 
 2. Entre numa sala, clique em **Compartilhar tela** e escolha uma **tela inteira**. O controle remoto só funciona com tela inteira.
 3. Mande o link (**Copiar link**). Quem entrar clica em **Assistir**.
