@@ -3,7 +3,7 @@
 //
 // Signaling goes through the server's /ws as {t:"signal",to,data}; `data.k`:
 //   viewer -> streamer  watch | unwatch | answer | ice | ctlRequest | ctlStop
-//   streamer -> viewer  offer | marks | board | ice | notLive | ctlGranted | ctlDeny | ctlStop
+//   streamer -> viewer  offer | marks | board | chat | ice | notLive | ctlGranted | ctlDeny | ctlStop
 // Remote-control input travels on the "ctl" data channel the streamer opens on
 // each viewer's connection, and is only acted on for the viewer in control.
 
@@ -28,6 +28,7 @@ function autoKbps(width, height, fps) {
 
 // The share dialog: presets, or "Avançado" with each setting on its own.
 // The last choice is kept for next time.
+const SHARE_CHAT_KEY = "ss:share-chat";
 const SHARE_FIELDS = ["share-quality", "adv-res", "adv-fps", "adv-kbps", "adv-hint"];
 
 function loadShareChoice() {
@@ -40,12 +41,14 @@ function loadShareChoice() {
     if (saved[id] != null && [...el.options].some((o) => o.value === saved[id])) el.value = saved[id];
   }
   $("share-advanced").hidden = $("share-quality").value !== "advanced";
+  $("share-chat").checked = localStorage.getItem(SHARE_CHAT_KEY) === "1";
 }
 
 function saveShareChoice() {
   const out = {};
   for (const id of SHARE_FIELDS) out[id] = $(id).value;
   localStorage.setItem("ss:share", JSON.stringify(out));
+  localStorage.setItem(SHARE_CHAT_KEY, $("share-chat").checked ? "1" : "0");
 }
 
 $("share-quality").onchange = () => {
@@ -247,7 +250,8 @@ function onServer(m) {
       $("lobby").hidden = true;
       $("room").hidden = false;
       $("room-title").textContent = state.room;
-      document.title = `${state.room} – ScreenShare`;
+      updateTitle();
+      for (const c of m.chat ?? []) addChat(c, true);
       renderPeople();
       break;
     case "joined":
@@ -274,6 +278,9 @@ function onServer(m) {
       break;
     case "ping":
       showPing(m.stream, m.x, m.y, m.from);
+      break;
+    case "chat":
+      addChat(m);
       break;
     case "draw":
       addStroke(m.stream, m.from, m.stroke, m.pts);
@@ -348,7 +355,8 @@ $("share-dialog").addEventListener("close", () => {
 async function startShare() {
   saveShareChoice();
   const q = { ...chosenQuality() };
-  state.opts = { pointers: $("share-pointers").checked, control: $("share-control").checked };
+  state.opts = { pointers: $("share-pointers").checked, control: $("share-control").checked, chat: $("share-chat").checked };
+  $("live-chat").checked = state.opts.chat;
   const video = {};
   if (q.height) video.height = { ideal: q.height, max: q.height };
   if (q.fps) video.frameRate = { ideal: q.fps, max: q.fps };
@@ -419,7 +427,7 @@ async function openToViewer(id) {
     for (const enc of p.encodings) enc.maxBitrate = state.quality.kbps * 1000;
     await s.setParameters(p).catch(() => {});
   }
-  signal(id, { k: "offer", sdp: offer.sdp, marks: marksInVideo() });
+  signal(id, { k: "offer", sdp: offer.sdp, marks: marksInVideo(), chat: !!state.opts.chat });
   sendBoard(id);
   updateViewerCount();
 }
@@ -459,6 +467,7 @@ function stopWatching(reason) {
   w.pc?.close();
   setDrawMode(false);
   remoteBoard.erase(null);
+  showChatOverlay(false);
   state.watching = null;
   $("remote").srcObject = null;
   $("stage-wrap").hidden = true;
@@ -517,10 +526,14 @@ async function onSignal(from, d) {
     // We watch:
     case "offer":
       if (w) w.marksInVideo = !!d.marks;
+      if (w) showChatOverlay(!!d.chat);
       if (w && typeof d.sdp === "string") await acceptOffer(d.sdp).catch(() => stopWatching("Falha ao conectar."));
       break;
     case "marks":
       if (w) w.marksInVideo = !!d.on;
+      break;
+    case "chat":
+      if (w) showChatOverlay(!!d.on);
       break;
     case "board":
       if (w && Array.isArray(d.strokes)) for (const s of d.strokes) remoteBoard.add(s.from, s.stroke, s.pts, s.color);
@@ -561,6 +574,101 @@ async function onSignal(from, d) {
     }
   }
 }
+
+// ---------- chat ----------
+
+const CHAT_LINES = 300;
+const CHAT_BURST = 6; // in 3 s; the server drops more than 8
+let unread = 0;
+let chatSent = [];
+
+function updateTitle() {
+  document.title = `${unread ? `(${unread}) ` : ""}${state.room} – ScreenShare`;
+}
+
+function addChat({ from, name, text, at }, old = false) {
+  const log = $("chat-log");
+  $("chat-empty")?.remove();
+  const el = document.createElement("div");
+  el.className = "chat-msg";
+  el.style.setProperty("--c", colorOf(name));
+  const who = document.createElement("b");
+  who.textContent = name;
+  const when = document.createElement("time");
+  when.textContent = new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+  const body = document.createElement("span");
+  body.textContent = text;
+  el.append(who, when, body);
+  log.append(el);
+  while (log.childElementCount > CHAT_LINES) log.firstElementChild.remove();
+  // Follow new messages, unless the person scrolled up to read.
+  if (from === state.me) chatFollow = true;
+  if (chatFollow) log.scrollTop = log.scrollHeight;
+  if (!old) addToOverlay(name, text);
+  // The streamer is usually in another window: count on the tab's title.
+  if (!old && document.hidden) {
+    unread++;
+    updateTitle();
+  }
+}
+
+// Scrolling up stops following; a resize of the panel must not.
+let chatFollow = true;
+$("chat-log").addEventListener("scroll", () => {
+  const log = $("chat-log");
+  chatFollow = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+});
+new ResizeObserver(() => {
+  if (chatFollow) $("chat-log").scrollTop = $("chat-log").scrollHeight;
+}).observe($("chat-log"));
+
+// Over the picture, when the streamer asks for it; each message fades away.
+function showChatOverlay(on) {
+  $("chat-overlay").hidden = !on;
+  if (!on) $("chat-overlay").replaceChildren();
+}
+
+function addToOverlay(name, text) {
+  const layer = $("chat-overlay");
+  if (layer.hidden) return;
+  const el = document.createElement("div");
+  el.style.setProperty("--c", colorOf(name));
+  const who = document.createElement("b");
+  who.textContent = name;
+  el.append(who, text);
+  layer.append(el);
+  while (layer.childElementCount > 6) layer.firstElementChild.remove();
+  setTimeout(() => el.remove(), 12000);
+}
+
+/** The streamer can change it while live. */
+$("live-chat").onchange = () => {
+  state.opts.chat = $("live-chat").checked;
+  localStorage.setItem(SHARE_CHAT_KEY, state.opts.chat ? "1" : "0");
+  for (const id of state.viewers.keys()) signal(id, { k: "chat", on: state.opts.chat });
+};
+
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden || !unread) return;
+  unread = 0;
+  updateTitle();
+});
+
+$("chat-form").addEventListener("submit", (e) => {
+  e.preventDefault();
+  const input = $("chat-input");
+  const text = input.value.trim();
+  if (!text || state.ws?.readyState !== WebSocket.OPEN) return;
+  const now = Date.now();
+  chatSent = chatSent.filter((t) => now - t < 3500);
+  if (chatSent.length >= CHAT_BURST) {
+    notice("Muitas mensagens seguidas. Espere um instante.", { timeout: 2500 });
+    return; // the text stays in the field
+  }
+  chatSent.push(now);
+  send({ t: "chat", text });
+  input.value = "";
+});
 
 // ---------- pointers ----------
 

@@ -206,3 +206,37 @@ func TestWhiteboard(t *testing.T) {
 		}
 	}
 }
+
+func TestChat(t *testing.T) {
+	srv := newServer(t)
+	a, b := dial(t, srv), dial(t, srv)
+	a.send(map[string]any{"t": "join", "room": "x", "name": "Ana"})
+	if w := a.next(); len(w["chat"].([]any)) != 0 {
+		t.Fatalf("new room has messages: %v", w)
+	}
+	a.send(map[string]any{"t": "chat", "text": "  "}) // empty: dropped
+	for i := range chatsPerWindow + 3 {               // over the limit: dropped
+		a.send(map[string]any{"t": "chat", "text": strings.Repeat("é", maxChatLen) + "fim", "name": "Outra", "n": i})
+	}
+	for range chatsPerWindow {
+		m := a.next()
+		if m["t"] != "chat" || m["name"] != "Ana" || m["text"] != strings.Repeat("é", maxChatLen) {
+			t.Fatalf("chat: %v", m)
+		}
+	}
+	a.send(map[string]any{"t": "ping", "stream": 1, "x": 0.5, "y": 0.5})
+	if m := a.next(); m["t"] != "ping" {
+		t.Fatalf("message over the limit got through: %v", m)
+	}
+
+	// Joining later, and in another room.
+	b.send(map[string]any{"t": "join", "room": "x", "name": "Bia"})
+	if w := b.next(); len(w["chat"].([]any)) != chatsPerWindow {
+		t.Fatalf("history: %v", w["chat"])
+	}
+	c := dial(t, srv)
+	c.send(map[string]any{"t": "join", "room": "y", "name": "Caio"})
+	if w := c.next(); len(w["chat"].([]any)) != 0 {
+		t.Fatalf("history leaked to another room: %v", w["chat"])
+	}
+}

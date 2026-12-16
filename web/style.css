@@ -66,10 +66,10 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 }
 .top-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 .layout { flex: 1; min-height: 0; display: grid; grid-template-columns: 280px 1fr; gap: 14px; padding: 14px 16px 16px; }
-@media (max-width: 760px) { .layout { grid-template-columns: 1fr; } }
+.side { min-height: 0; display: flex; flex-direction: column; gap: 14px; }
 
-.people { padding: 14px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
-.people h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.people { padding: 14px; flex: 0 1 auto; min-height: 110px; overflow: auto; display: flex; flex-direction: column; gap: 12px; }
+.people h2, .chat h2 { margin: 0; font-size: 13px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
 .people ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .people li {
   display: flex; align-items: center; gap: 10px; padding: 8px 10px; border-radius: 10px; background: var(--panel-2);
@@ -84,6 +84,43 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .people li.watching { outline: 1px solid var(--accent); }
 
 .self-preview .label { color: var(--muted); font-size: 12.5px; margin-bottom: 6px; }
+
+/* Chat: the rest of the left column, under the people */
+.chat { flex: 1 1 220px; min-height: 220px; padding: 14px; display: flex; flex-direction: column; gap: 10px; }
+.chat-log { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; display: flex; flex-direction: column; gap: 8px; font-size: 13.5px; scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.chat-log p { margin: 0; }
+.chat-msg { overflow-wrap: anywhere; line-height: 1.4; }
+.chat-msg b { color: var(--c); }
+.chat-msg time { color: var(--muted); font-size: 11px; margin-left: 6px; }
+.chat-msg span { display: block; }
+.chat-form { display: flex; gap: 6px; }
+.chat-form input { flex: 1; min-width: 0; }
+.chat-form button { flex: none; width: 40px; padding: 0; display: grid; place-items: center; }
+
+.live-option { display: flex; align-items: center; gap: 8px; margin-top: 8px; font-size: 13px; }
+.live-option input { width: auto; }
+
+/* The last messages over the picture, when the streamer turns it on */
+.chat-overlay {
+  position: absolute; left: 12px; bottom: 56px; width: min(340px, 60%); max-height: 50%; overflow: hidden;
+  display: flex; flex-direction: column; justify-content: flex-end; align-items: flex-start; gap: 5px; pointer-events: none;
+}
+.chat-overlay[hidden] { display: none; }
+.chat-overlay div {
+  flex: none; max-width: 100%; padding: 4px 10px; border-radius: 9px; background: rgba(0, 0, 0, 0.6); color: #fff;
+  font-size: 14px; line-height: 1.35; overflow-wrap: anywhere;
+  animation: chat-fade 12s forwards;
+}
+.chat-overlay b { color: var(--c); margin-right: 6px; }
+@keyframes chat-fade { 0%, 92% { opacity: 1; } 100% { opacity: 0; } }
+
+@media (max-width: 760px) {
+  /* One column: people, picture, chat. */
+  .layout { grid-template-columns: 1fr; grid-template-rows: auto minmax(220px, 1fr) 240px; overflow: auto; }
+  .side { display: contents; }
+  .stage { order: 1; }
+  .chat { order: 2; }
+}
 
 /* Stage */
 .stage { position: relative; min-height: 0; display: flex; overflow: hidden; }

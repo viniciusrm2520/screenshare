@@ -5,7 +5,7 @@
 // WebSocket protocol on /ws (JSON text frames):
 //
 //	client -> server  {"t":"join","room":"sala","name":"Ana"}
-//	server -> client  {"t":"welcome","id":3,"peers":[{"id":1,"name":"Bia","live":true}],"ice":[...]}
+//	server -> client  {"t":"welcome","id":3,"peers":[{"id":1,"name":"Bia","live":true}],"ice":[...],"chat":[...]}
 //	server -> others  {"t":"joined","peer":{"id":3,"name":"Ana","live":false}}
 //	server -> others  {"t":"left","id":3}
 //	client -> server  {"t":"live","on":true}             (started / stopped sharing)
@@ -18,6 +18,8 @@
 //	server -> others  {"t":"draw","from":3,"stream":1,"stroke":7,"pts":[..]}
 //	client -> server  {"t":"clear","stream":1}  (own strokes; the streamer's clears everyone's)
 //	server -> room    {"t":"clear","from":3,"stream":1}
+//	client -> server  {"t":"chat","text":"oi"}
+//	server -> room    {"t":"chat","from":3,"name":"Ana","text":"oi","at":1700000000000}  (sender too)
 package server
 
 import (
@@ -67,6 +69,9 @@ const (
 	pingWindow     = 3 * time.Second
 	drawsPerWindow = 150 // the page sends at most 20 a second, plus the end of each stroke
 	maxDrawNumbers = 256
+	chatsPerWindow = 8
+	maxChatLen     = 500
+	chatHistory    = 50 // kept in memory for people who join later
 )
 
 type peer struct {
@@ -76,10 +81,21 @@ type peer struct {
 	out   chan []byte
 	pings []time.Time
 	draws []time.Time
+	chats []time.Time
 }
 
 type room struct {
 	peers map[int]*peer
+	chat  []chatMsg
+}
+
+// chatMsg carries the name, since its author may be gone when it is read.
+type chatMsg struct {
+	T    string `json:"t"`
+	From int    `json:"from"`
+	Name string `json:"name"`
+	Text string `json:"text"`
+	At   int64  `json:"at"` // Unix ms
 }
 
 type hub struct {
@@ -201,6 +217,7 @@ type inMsg struct {
 	Y      float64         `json:"y"`
 	Stroke int             `json:"stroke"`
 	Pts    []float64       `json:"pts"`
+	Text   string          `json:"text"`
 }
 
 type peerInfo struct {
@@ -268,12 +285,13 @@ func (h *hub) serveWS(w http.ResponseWriter, r *http.Request) {
 	for _, o := range rm.peers {
 		others = append(others, peerInfo{o.id, o.name, o.live})
 	}
+	chat := append([]chatMsg{}, rm.chat...)
 	rm.peers[p.id] = p
 	h.broadcastLocked(rm, p.id, mustJSON(map[string]any{"t": "joined", "peer": peerInfo{p.id, p.name, false}}))
 	h.mu.Unlock()
 	log.Printf("server: %q joined %q as #%d", name, roomName, p.id)
 
-	p.out <- mustJSON(map[string]any{"t": "welcome", "id": p.id, "peers": others, "ice": h.iceServers()})
+	p.out <- mustJSON(map[string]any{"t": "welcome", "id": p.id, "peers": others, "ice": h.iceServers(), "chat": chat})
 
 	// Writer.
 	go func() {
@@ -356,6 +374,16 @@ func (h *hub) handle(rm *room, p *peer, m inMsg) {
 			return
 		}
 		h.broadcastLocked(rm, -1, mustJSON(map[string]any{"t": "ping", "from": p.id, "stream": m.Stream, "x": m.X, "y": m.Y}))
+	case "chat":
+		text := clean(m.Text, maxChatLen)
+		if text == "" || !allow(&p.chats, chatsPerWindow) {
+			return
+		}
+		msg := chatMsg{"chat", p.id, p.name, text, time.Now().UnixMilli()}
+		if rm.chat = append(rm.chat, msg); len(rm.chat) > chatHistory {
+			rm.chat = rm.chat[1:]
+		}
+		h.broadcastLocked(rm, -1, mustJSON(msg))
 	case "draw":
 		if to := rm.peers[m.Stream]; to == nil || !to.live || !validPoints(m.Pts) || !allow(&p.draws, drawsPerWindow) {
 			return
