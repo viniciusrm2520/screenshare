@@ -37,7 +37,7 @@ Tudo vem em um executável Go.
 2. Entre numa sala, clique em **Compartilhar tela** e escolha uma **tela inteira**. O controle remoto só funciona com tela inteira.
 3. Mande o link (**Copiar link**). Quem entrar clica em **Assistir**.
 
-Quem assiste pode **apontar** (um círculo que some em 3 segundos) ou usar a **lousa** (o lápis): os desenhos ficam até serem apagados. Cada pessoa apaga os seus na lixeira, e quem transmite apaga todos em **Limpar lousa**. Com a tela inteira compartilhada e o exe aberto, os dois aparecem também na sua tela real.
+Quem assiste pode **apontar** (um círculo que some em 3 segundos) ou usar a **lousa** (o lápis): os desenhos ficam até serem apagados. Cada pessoa apaga os seus na lixeira, e quem transmite apaga todos em **Limpar lousa**. A lousa só fica disponível com o exe aberto no computador de quem transmite. Com a tela inteira compartilhada, os dois aparecem também na sua tela real.
 
 O **chat** da sala fica embaixo, à esquerda. Quem entra depois vê as últimas mensagens e, rolando para cima, as anteriores (até 1000 por sala), que ficam só na memória do servidor. Elas somem 24 horas depois de a última pessoa sair, ou quando o servidor reinicia; até lá, quem entrar na sala com o mesmo nome vê o histórico. Para mandar uma **imagem**, cole com `Ctrl+V` e aperte Enter; clicar nela abre em tamanho grande. As imagens também ficam só na memória (até 20 MB por sala, depois saem as mais antigas). Quem transmite pode mostrar as mensagens também na própria tela, e assim no vídeo, com a opção **Mostrar o chat na minha tela e na transmissão** (na janela de compartilhar ou embaixo do preview). Sem o exe, ou compartilhando só uma janela, elas aparecem só por cima do vídeo de quem assiste.
 

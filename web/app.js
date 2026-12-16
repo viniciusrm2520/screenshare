@@ -426,7 +426,7 @@ function setLiveButton(o, on) {
   btn.setAttribute("aria-pressed", on);
   btn.title = `${btn.getAttribute("aria-label")}: ${on ? "ligado" : "desligado"}`;
   if (o === "audio") btn.querySelector("path").setAttribute("d", on ? SOUND_ON : SOUND_OFF);
-  if (o === "pointers" || o === "control") {
+  if (o === "pointers" || o === "board" || o === "control") {
     btn.disabled = $(`share-${o}`).disabled;
     if (btn.disabled) btn.title = `${btn.getAttribute("aria-label")}: abra o ScreenShare neste computador para usar`;
   }
@@ -1328,9 +1328,10 @@ function updateHelperStatus() {
   $("helper-windows-only").hidden = windows;
   if (h) {
     el.className = "small helper-ok";
-    el.textContent = `ScreenShare ${h.version} conectado${h.overlay ? " · marcações" : ""}${h.chat ? " · chat na tela" : ""}${h.control ? " · controle remoto" : ""}.`;
+    el.textContent = `ScreenShare ${h.version} conectado${h.overlay ? " · marcações · lousa" : ""}${h.chat ? " · chat na tela" : ""}${h.control ? " · controle remoto" : ""}.`;
   }
   setHelperOption("pointers", !!h?.overlay);
+  setHelperOption("board", !!h?.overlay);
   setHelperOption("control", !!h?.control);
 }
 
@@ -1345,6 +1346,7 @@ function setHelperOption(o, available) {
   if (!state.media) return;
   state.opts[o] = box.checked;
   setLiveButton(o, box.checked);
+  if (o === "board") applyLive.board(box.checked); // viewers get or lose the pencil
 }
 
 // ---------- remote control: streamer side ----------

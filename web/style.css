@@ -51,6 +51,8 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 22px; }
 .brand.small { font-size: 16px; }
+.repo { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border: 1px solid var(--line); border-radius: 9px; color: var(--muted); }
+.repo:hover { color: var(--text); background: var(--panel-2); }
 
 /* Lobby */
 .lobby { min-height: 100%; display: grid; place-items: center; padding: 16px; }
