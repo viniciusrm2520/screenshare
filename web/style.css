@@ -93,6 +93,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .chat-msg b { color: var(--c); }
 .chat-msg time { color: var(--muted); font-size: 11px; margin-left: 6px; }
 .chat-msg span { display: block; }
+.chat-msg a { color: var(--accent); text-decoration: underline; text-underline-offset: 2px; }
 .chat-form { display: flex; gap: 6px; }
 .chat-form input { flex: 1; min-width: 0; }
 .chat-form button { flex: none; width: 40px; padding: 0; display: grid; place-items: center; }

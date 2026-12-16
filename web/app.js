@@ -586,6 +586,29 @@ function updateTitle() {
   document.title = `${unread ? `(${unread}) ` : ""}${state.room} – ScreenShare`;
 }
 
+/** The text as nodes, with http(s):// and www. addresses as links. */
+function withLinks(text) {
+  const out = [];
+  let end = 0;
+  for (const m of text.matchAll(/\b(?:https?:\/\/|www\.)[^\s<>"]+/gi)) {
+    // Punctuation after an address belongs to the sentence; so does a ")"
+    // that the address didn't open.
+    let url = m[0].replace(/[.,;:!?'*]+$/, "");
+    while (url.endsWith(")") && url.split(")").length > url.split("(").length) url = url.slice(0, -1).replace(/[.,;:!?'*]+$/, "");
+    const href = /^www\./i.test(url) ? `https://${url}` : url;
+    if (!URL.canParse(href)) continue;
+    const a = document.createElement("a");
+    a.href = href;
+    a.target = "_blank"; // leaving the page would end the call
+    a.rel = "noopener noreferrer";
+    a.textContent = url;
+    out.push(text.slice(end, m.index), a);
+    end = m.index + url.length;
+  }
+  out.push(text.slice(end));
+  return out;
+}
+
 function addChat({ from, name, text, at }, old = false) {
   const log = $("chat-log");
   $("chat-empty")?.remove();
@@ -597,7 +620,7 @@ function addChat({ from, name, text, at }, old = false) {
   const when = document.createElement("time");
   when.textContent = new Date(at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
   const body = document.createElement("span");
-  body.textContent = text;
+  body.append(...withLinks(text));
   el.append(who, when, body);
   log.append(el);
   while (log.childElementCount > CHAT_LINES) log.firstElementChild.remove();
