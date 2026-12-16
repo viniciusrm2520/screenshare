@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
+	"image"
 	"image/png"
 	"os/exec"
 	"runtime"
@@ -50,7 +51,9 @@ func onReady(o Options) {
 	systray.SetTooltip("ScreenShare – " + o.SiteURL())
 
 	open := systray.AddMenuItem("Abrir ScreenShare", "Abre o site no navegador")
+	open.SetIcon(screenIcon())
 	changeSite := systray.AddMenuItem("Alterar URL do site…", "Muda o site que o ScreenShare abre")
+	changeSite.SetIcon(linkIcon())
 	if o.OnChangeSite == nil {
 		changeSite.Hide()
 	}
@@ -68,6 +71,7 @@ func onReady(o Options) {
 	}
 	systray.AddSeparator()
 	quit := systray.AddMenuItem("Sair", "Fecha o ScreenShare")
+	quit.SetIcon(exitIcon())
 
 	if o.OnReady != nil {
 		go o.OnReady()
@@ -175,15 +179,20 @@ func Icon() []byte {
 	dc.LineTo(42, 31)
 	dc.ClosePath()
 	dc.Fill()
+	return encodeIcon(dc.Image(), s)
+}
+
+// encodeIcon returns a square image as .ico on Windows, .png elsewhere.
+func encodeIcon(img image.Image, size byte) []byte {
 	var buf bytes.Buffer
-	png.Encode(&buf, dc.Image())
+	png.Encode(&buf, img)
 	if runtime.GOOS != "windows" {
 		return buf.Bytes()
 	}
 	// An .ico may hold a PNG image directly (Vista+).
 	var ico bytes.Buffer
 	binary.Write(&ico, binary.LittleEndian, []uint16{0, 1, 1})
-	ico.Write([]byte{s, s, 0, 0})
+	ico.Write([]byte{size, size, 0, 0})
 	binary.Write(&ico, binary.LittleEndian, []uint16{1, 32})
 	binary.Write(&ico, binary.LittleEndian, []uint32{uint32(buf.Len()), 22})
 	ico.Write(buf.Bytes())

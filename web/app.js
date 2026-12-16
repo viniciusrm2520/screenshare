@@ -115,11 +115,29 @@ function send(msg) {
 }
 const signal = (to, data) => send({ t: "signal", to, data });
 
-function notice(text, { red = false, actions = [], timeout = 0 } = {}) {
+const MOUSE_ICON = "M12 3a6 6 0 0 0-6 6v6a6 6 0 0 0 12 0V9a6 6 0 0 0-6-6zM12 7v4";
+const CLOSE_ICON = "M6 6l12 12M18 6L6 18";
+
+/** A line icon, like those written out in index.html. */
+function iconOf(d, size = 18) {
+  const NS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(NS, "svg");
+  const attrs = { class: "icon", viewBox: "0 0 24 24", width: size, height: size, fill: "none", stroke: "currentColor", "stroke-width": 2, "stroke-linecap": "round", "stroke-linejoin": "round", "aria-hidden": "true" };
+  for (const [k, v] of Object.entries(attrs)) svg.setAttribute(k, v);
+  const path = document.createElementNS(NS, "path");
+  path.setAttribute("d", d);
+  svg.append(path);
+  return svg;
+}
+
+function notice(text, { red = false, actions = [], timeout = 0, icon = "" } = {}) {
   const el = document.createElement("div");
   el.className = "notice" + (red ? " red" : "");
   const span = document.createElement("span");
-  span.textContent = text;
+  if (icon) span.append(iconOf(icon));
+  const words = document.createElement("span");
+  words.textContent = text;
+  span.append(words);
   const box = document.createElement("span");
   box.className = "actions";
   for (const a of actions) {
@@ -131,8 +149,9 @@ function notice(text, { red = false, actions = [], timeout = 0 } = {}) {
   }
   if (!actions.length) {
     const b = document.createElement("button");
-    b.textContent = "✕";
+    b.append(iconOf(CLOSE_ICON, 14));
     b.title = "Fechar";
+    b.setAttribute("aria-label", "Fechar");
     b.onclick = () => el.remove();
     box.append(b);
   }
@@ -314,7 +333,8 @@ function renderPeople() {
       if (p.id !== state.me) {
         const btn = document.createElement("button");
         const on = state.watching?.id === p.id;
-        btn.textContent = on ? "Parar" : "Assistir";
+        btn.className = on ? "with-icon stop" : "with-icon";
+        btn.append(iconOf(on ? SCREEN_STOP_ICON : SCREEN_ICON, 16), on ? "Parar" : "Assistir");
         btn.onclick = () => (on ? stopWatching() : watch(p.id));
         li.append(btn);
       }
@@ -1144,7 +1164,8 @@ function onControlRequest(from) {
     signal(from, { k: "ctlDeny", reason: "busy" });
     return;
   }
-  const el = notice(`🖱️ ${nameOf(from)} pede para controlar seu mouse e teclado na tela compartilhada.`, {
+  const el = notice(`${nameOf(from)} pede para controlar seu mouse e teclado na tela compartilhada.`, {
+    icon: MOUSE_ICON,
     actions: [
       { label: "Permitir", strong: true, onClick: () => void allowControl(from) },
       {
@@ -1181,7 +1202,8 @@ async function allowControl(id) {
   }
   state.controller = id;
   signal(id, { k: "ctlGranted" });
-  state.controlNotice = notice(`🖱️ ${nameOf(id)} está controlando seu mouse e teclado. Aperte Esc no seu teclado para parar a qualquer momento.`, {
+  state.controlNotice = notice(`${nameOf(id)} está controlando seu mouse e teclado. Aperte Esc no seu teclado para parar a qualquer momento.`, {
+    icon: MOUSE_ICON,
     red: true,
     actions: [{ label: "Parar controle", onClick: () => endControl("streamer") }],
   });
