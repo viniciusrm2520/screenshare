@@ -119,7 +119,7 @@ func (o *Overlay) run(ready chan bool) {
 			for _, f := range q {
 				f()
 			}
-			if (len(markers) > 0 || boardPending()) && timerID == 0 {
+			if (len(markers) > 0 || boardPending() || theChat != nil) && timerID == 0 {
 				timerID, _, _ = procSetTimer.Call(0, 0, frameMS, 0)
 			}
 		case m.Message == wmTimer && m.Hwnd == 0:
@@ -138,7 +138,10 @@ func (o *Overlay) run(ready chan bool) {
 			if boardPending() {
 				theBoard.present()
 			}
-			if len(markers) == 0 && timerID != 0 {
+			if theChat != nil {
+				theChat.tick(time.Now())
+			}
+			if len(markers) == 0 && theChat == nil && timerID != 0 {
 				procKillTimer.Call(0, timerID)
 				timerID = 0
 			}

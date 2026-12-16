@@ -4,11 +4,13 @@
 //
 // Protocol (JSON text frames):
 //
-//	helper -> page  {"type":"hello","version":"..","overlay":true,"control":true,"marksInVideo":true}
+//	helper -> page  {"type":"hello","version":"..","overlay":true,"control":true,"marksInVideo":true,"chat":true}
 //	                (marksInVideo: pointers drawn here show up in a shared screen)
 //	page -> helper  {"type":"overlay","x":..,"y":..,"name":"Ana","color":"#22aa88","aspect":1.78,"thumb":"<base64>"}
 //	page -> helper  {"type":"draw","owner":3,"stroke":7,"pts":[x,y,x,y..],"color":"#22aa88","aspect":..,"thumb":..}
 //	page -> helper  {"type":"clear","owner":3}   (no owner: the whole board)
+//	page -> helper  {"type":"chat","name":"Ana","text":"oi","color":"#22aa88","aspect":..,"thumb":..}
+//	page -> helper  {"type":"chatClear"}
 //	page -> helper  {"type":"control","on":true,"aspect":..,"thumb":..,"label":"Ana controla este PC"}
 //	helper -> page  {"type":"control","on":true} | {"type":"control","on":false,"reason":".."}
 //	page -> helper  {"type":"input","t":"m"|"b"|"w"|"k",..}
@@ -155,7 +157,7 @@ func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opt
 			}
 		}
 	}()
-	notify(fmt.Sprintf(`{"type":"hello","version":%q,"overlay":%v,"control":%v,"marksInVideo":%v}`, opts.Version, p.overlay, p.control, p.overlay))
+	notify(fmt.Sprintf(`{"type":"hello","version":%q,"overlay":%v,"control":%v,"marksInVideo":%v,"chat":%v}`, opts.Version, p.overlay, p.control, p.overlay, p.overlay))
 
 	var pings []time.Time
 	for {
@@ -206,6 +208,17 @@ func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opt
 			}
 			aspect, _ := v["aspect"].(float64)
 			p.draw(id, strokeKey{int(owner), int(stroke)}, parseColor(v["color"]), pts, aspect, decodeThumb(v["thumb"]))
+		case "chat":
+			name, _ := v["name"].(string)
+			text, _ := v["text"].(string)
+			name, text = cleanText(name, 32), cleanText(text, 500)
+			if !p.overlay || name == "" || text == "" {
+				continue
+			}
+			aspect, _ := v["aspect"].(float64)
+			p.chat(id, name, text, parseColor(v["color"]), aspect, decodeThumb(v["thumb"]))
+		case "chatClear":
+			p.clearChat(id)
 		case "clear":
 			owner := -1
 			if f, ok := v["owner"].(float64); ok && f >= 0 {
@@ -240,6 +253,7 @@ func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opt
 		// A page that goes away mid-session must not leave a viewer in control.
 		p.controlStop(id)
 		p.clearBoard(id, -1)
+		p.clearChat(id)
 	})
 	c.Close(websocket.StatusNormalClosure, "")
 	log.Printf("helper: page disconnected: %s", origin)
@@ -290,6 +304,8 @@ type platform struct {
 	ping             func(x, y float64, name string, color [3]uint8, aspect float64, thumb []byte)
 	draw             func(conn uint64, key strokeKey, color [3]uint8, pts []float64, aspect float64, thumb []byte)
 	clearBoard       func(conn uint64, owner int)
+	chat             func(conn uint64, name, text string, color [3]uint8, aspect float64, thumb []byte)
+	clearChat        func(conn uint64)
 	controlStart     func(owner uint64, notify func(string), aspect float64, thumb []byte, label string) error
 	controlStop      func(owner uint64)
 	controlInput     func(owner uint64, v map[string]any)

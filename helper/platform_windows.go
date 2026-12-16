@@ -39,6 +39,16 @@ func startPlatform(dryRun bool) platform {
 				o.ClearBoard(conn, owner)
 			}
 		},
+		chat: func(conn uint64, name, text string, color [3]uint8, aspect float64, thumb []byte) {
+			if mon, scale, ok := PickMonitor(aspect, thumb); ok && o != nil {
+				o.Chat(conn, mon, scale, name, text, color)
+			}
+		},
+		clearChat: func(conn uint64) {
+			if o != nil {
+				o.ClearChat(conn)
+			}
+		},
 		controlStart: func(uint64, func(string), float64, []byte, string) error { return fmt.Errorf("unsupported") },
 		controlStop:  func(uint64) {},
 		controlInput: func(uint64, map[string]any) {},

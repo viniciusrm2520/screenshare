@@ -391,6 +391,7 @@ function stopShare() {
   for (const id of [...state.viewers.keys()]) dropViewer(id);
   for (const t of state.media.getTracks()) t.stop();
   eraseStrokes(state.me, null);
+  helperSend({ type: "chatClear" });
   state.media = null;
   $("preview").srcObject = null;
   $("self-preview").hidden = true;
@@ -427,7 +428,7 @@ async function openToViewer(id) {
     for (const enc of p.encodings) enc.maxBitrate = state.quality.kbps * 1000;
     await s.setParameters(p).catch(() => {});
   }
-  signal(id, { k: "offer", sdp: offer.sdp, marks: marksInVideo(), chat: !!state.opts.chat });
+  signal(id, { k: "offer", sdp: offer.sdp, marks: marksInVideo(), chat: chatForViewers() });
   sendBoard(id);
   updateViewerCount();
 }
@@ -628,6 +629,7 @@ function addChat({ from, name, text, at }, old = false) {
   if (from === state.me) chatFollow = true;
   if (chatFollow) log.scrollTop = log.scrollHeight;
   if (!old) addToOverlay(name, text);
+  if (!old && chatOnScreen()) helperSend({ type: "chat", name, text, color: hexOf(name), ...shareShape() });
   // The streamer is usually in another window: count on the tab's title.
   if (!old && document.hidden) {
     unread++;
@@ -645,7 +647,21 @@ new ResizeObserver(() => {
   if (chatFollow) $("chat-log").scrollTop = $("chat-log").scrollHeight;
 }).observe($("chat-log"));
 
-// Over the picture, when the streamer asks for it; each message fades away.
+// With the streamer's "chat on my screen" option, new messages show for a few
+// seconds. The helper draws them on the real screen, and so into the video,
+// as it does with pointers. Without it, or when only a window is shared, each
+// viewer's page draws them over the picture instead.
+function chatOnScreen() {
+  return !!(state.opts.chat && state.helperInfo?.chat
+    && state.media?.getVideoTracks()[0]?.getSettings().displaySurface === "monitor");
+}
+const chatForViewers = () => !!state.opts.chat && !chatOnScreen();
+
+function announceChat() {
+  if (!state.media) return;
+  for (const id of state.viewers.keys()) signal(id, { k: "chat", on: chatForViewers() });
+}
+
 function showChatOverlay(on) {
   $("chat-overlay").hidden = !on;
   if (!on) $("chat-overlay").replaceChildren();
@@ -668,7 +684,8 @@ function addToOverlay(name, text) {
 $("live-chat").onchange = () => {
   state.opts.chat = $("live-chat").checked;
   localStorage.setItem(SHARE_CHAT_KEY, state.opts.chat ? "1" : "0");
-  for (const id of state.viewers.keys()) signal(id, { k: "chat", on: state.opts.chat });
+  if (!state.opts.chat) helperSend({ type: "chatClear" });
+  announceChat();
 };
 
 document.addEventListener("visibilitychange", () => {
@@ -1003,6 +1020,7 @@ function connectHelper() {
       state.helperInfo = m;
       updateHelperStatus();
       announceMarks();
+      announceChat();
       redrawOnScreen();
     } else if (m.type === "control") {
       state.helperReply?.(!!m.on, m.reason);
@@ -1016,6 +1034,7 @@ function connectHelper() {
       state.helperInfo = null;
       updateHelperStatus();
       announceMarks();
+      announceChat();
       endControl("stopped");
       clearTimeout(helperRetry);
       helperRetry = setTimeout(connectHelper, 5000);
@@ -1032,10 +1051,10 @@ function updateHelperStatus() {
   const h = state.helperInfo;
   if (!h) {
     el.className = "muted small";
-    el.textContent = "ScreenShare (bandeja) não encontrado neste computador: marcações e controle remoto ficam desligados.";
+    el.textContent = "ScreenShare (bandeja) não encontrado neste computador: marcações, chat na sua tela e controle remoto ficam desligados.";
   } else {
     el.className = "small helper-ok";
-    el.textContent = `ScreenShare ${h.version} conectado${h.overlay ? " · marcações" : ""}${h.control ? " · controle remoto" : ""}.`;
+    el.textContent = `ScreenShare ${h.version} conectado${h.overlay ? " · marcações" : ""}${h.chat ? " · chat na tela" : ""}${h.control ? " · controle remoto" : ""}.`;
   }
 }
 
