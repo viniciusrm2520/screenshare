@@ -53,6 +53,7 @@
               <button id="live-board" type="button" aria-label="Permitir a lousa: quem assiste pode desenhar"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4.5L16 4.5a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L8.5 19zM14 6.5l3.5 3.5"/></svg></button>
               <button id="live-control" type="button" aria-label="Permitir pedidos de controle remoto"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v6a6 6 0 0 0 12 0V9a6 6 0 0 0-6-6zM12 7v4"/></svg></button>
               <button id="live-chat" type="button" aria-label="Mostrar o chat na minha tela e na transmissão"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12z"/></svg></button>
+              <button id="live-folder" type="button" title="Compartilhar uma pasta" aria-label="Compartilhar uma pasta" aria-haspopup="dialog"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h6l2 2.5h10V19H3z"/></svg></button>
               <button id="board-clear-all" type="button" title="Limpar lousa: apagar os desenhos de todos" aria-label="Limpar lousa" hidden><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button>
             </div>
           </div>
@@ -89,6 +90,7 @@
             <button id="tool-draw" title="Lousa: desenhe no vídeo para todos verem" aria-label="Lousa"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20l1-4.5L16 4.5a2.1 2.1 0 0 1 3 0l.5.5a2.1 2.1 0 0 1 0 3L8.5 19zM14 6.5l3.5 3.5"/></svg></button>
             <button id="tool-clear" title="Apagar os meus desenhos" aria-label="Apagar os meus desenhos" hidden><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/></svg></button>
             <button id="tool-control" title="Pedir para controlar mouse e teclado" aria-label="Controlar mouse e teclado"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0-6 6v6a6 6 0 0 0 12 0V9a6 6 0 0 0-6-6zM12 7v4"/></svg></button>
+            <button id="tool-files" title="Arquivos" aria-label="Arquivos" aria-haspopup="dialog" hidden><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h6l2 2.5h10V19H3z"/></svg></button>
             <button id="tool-sound" title="Ativar som" aria-label="Ativar som"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M11 5L6 9H3v6h3l5 4zM22 9l-6 6M16 9l6 6"/></svg></button>
             <button id="tool-full" title="Tela cheia" aria-label="Tela cheia"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
             <button id="tool-close" title="Parar de assistir" aria-label="Parar de assistir"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
@@ -200,7 +202,28 @@
     </form>
   </dialog>
 
-  <dialog id="lightbox" class="lightbox" aria-label="Imagem do chat">
+  <!-- Pasta compartilhada: a mesma janela para quem transmite e quem assiste -->
+  <dialog id="files-dialog" class="card dialog files" aria-labelledby="files-title">
+    <div class="files-head">
+      <h2 id="files-title">Arquivos</h2>
+      <button id="files-close" type="button" title="Fechar (Esc)" aria-label="Fechar"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
+    </div>
+    <div id="files-intro" class="files-intro">
+      <p>Escolha uma pasta deste computador. Quem estiver assistindo vê os arquivos em tempo real e baixa o que quiser.</p>
+      <p><b>Tudo o que estiver na pasta fica disponível, inclusive as subpastas</b>, para qualquer pessoa que entrar na sala. Ninguém consegue alterar nem apagar nada, e nomes que começam com ponto, como .env, não aparecem.</p>
+      <p id="files-unsupported" class="warn" hidden>Este navegador não permite compartilhar pastas. Use o Chrome ou Edge no computador.</p>
+    </div>
+    <nav id="files-path" class="files-path" aria-label="Pasta atual"></nav>
+    <ul id="files-list" class="files-list"></ul>
+    <p id="files-empty" class="files-empty muted" role="status"></p>
+    <p id="files-status" class="muted small" hidden></p>
+    <div id="files-host" class="dialog-buttons">
+      <button id="files-stop" class="danger" type="button">Parar de compartilhar</button>
+      <button id="files-pick" class="primary with-icon" type="button"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 6h6l2 2.5h10V19H3z"/></svg><span>Escolher pasta</span></button>
+    </div>
+  </dialog>
+
+  <dialog id="lightbox" class="lightbox" aria-label="Imagem">
     <img id="lightbox-img" alt="">
     <button id="lightbox-close" type="button" title="Fechar (Esc)" aria-label="Fechar"><svg class="icon" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </dialog>

@@ -6,6 +6,8 @@
 //   streamer -> viewer  offer | marks | board | draw | chat | ice | notLive | ctlGranted | ctlDeny | ctlStop
 // Remote-control input travels on the "ctl" data channel the streamer opens on
 // each viewer's connection, and is only acted on for the viewer in control.
+// A shared folder is listed over the "files" channel of the same connection,
+// and each download is a "get" channel the viewer opens: see "shared folder".
 
 const $ = (id) => document.getElementById(id);
 const HELPER_URL = "ws://127.0.0.1:37380";
@@ -79,6 +81,7 @@ const state = {
   opts: { pointers: true, board: true, control: true, chat: false },
   controller: null,
   prompt: null, // { id, el }
+  folder: null, // the shared folder's FileSystemDirectoryHandle
   controlNotice: null,
   // Watching
   watching: null, // { id, pc, dc, pending, remoteSet }
@@ -488,6 +491,8 @@ function stopShare() {
   if (!state.media) return;
   endControl("stopped");
   clearPrompt();
+  shareFolder(null);
+  if (files.host) $("files-dialog").close();
   for (const id of [...state.viewers.keys()]) dropViewer(id);
   for (const t of state.media.getTracks()) t.stop();
   eraseStrokes(state.me, null);
@@ -508,11 +513,15 @@ function updateViewerCount() {
 async function openToViewer(id) {
   dropViewer(id);
   const pc = new RTCPeerConnection({ iceServers: state.ice });
-  const v = { pc, dc: null, pending: [], answered: false };
+  const v = { pc, dc: null, pending: [], answered: false, files: null, unsub: null, transfers: new Set(), pace: null };
   state.viewers.set(id, v);
   for (const t of state.media.getTracks()) pc.addTrack(t, state.media);
   v.dc = pc.createDataChannel("ctl", { ordered: true });
   v.dc.onmessage = (e) => onControlInput(id, e.data);
+  v.files = pc.createDataChannel("files", { ordered: true });
+  v.files.onopen = () => state.folder && tellFolder(v);
+  v.files.onmessage = (e) => onFilesRequest(v, e.data);
+  pc.ondatachannel = (e) => serveFile(v, e.channel);
   pc.onicecandidate = (e) => e.candidate && signal(id, { k: "ice", c: e.candidate.toJSON() });
   pc.onconnectionstatechange = () => {
     if (["failed", "closed"].includes(pc.connectionState) && state.viewers.get(id)?.pc === pc) dropViewer(id);
@@ -539,6 +548,7 @@ function dropViewer(id) {
   const v = state.viewers.get(id);
   if (!v) return;
   state.viewers.delete(id);
+  stopServing(v);
   v.pc.close();
   updateViewerCount();
 }
@@ -565,6 +575,7 @@ function stopWatching(reason) {
   if (state.ctl !== "off") signal(w.id, { k: "ctlStop" });
   setCtl("off");
   signal(w.id, { k: "unwatch" });
+  onFolder(w, null);
   w.pc?.close();
   setDrawMode(false);
   remoteBoard.erase(null);
@@ -587,7 +598,14 @@ async function acceptOffer(sdp) {
     $("stage-title").textContent = nameOf(w.id);
     $("tool-sound").hidden = !($("remote").srcObject.getAudioTracks().length > 0);
   };
-  pc.ondatachannel = (e) => (w.dc = e.channel);
+  pc.ondatachannel = (e) => {
+    if (e.channel.label !== "files") {
+      w.dc = e.channel;
+      return;
+    }
+    w.files = e.channel;
+    w.files.onmessage = (m) => onFilesMessage(w, m.data);
+  };
   pc.onicecandidate = (e) => e.candidate && signal(w.id, { k: "ice", c: e.candidate.toJSON() });
   pc.onconnectionstatechange = () => {
     if (pc.connectionState === "failed" && state.watching === w) stopWatching("Não foi possível conectar à transmissão.");
@@ -794,6 +812,10 @@ function chatImage({ id, w, h }, name) {
 $("lightbox").onclick = (e) => {
   if (e.target !== $("lightbox-img")) $("lightbox").close();
 };
+$("lightbox").addEventListener("close", () => {
+  const { src } = $("lightbox-img");
+  if (src.startsWith("blob:")) URL.revokeObjectURL(src); // from the shared folder
+});
 
 /** Any image the browser opens, as a WebP (or JPEG) the server takes. */
 async function shrinkImage(file) {
@@ -1559,6 +1581,739 @@ function captureInput() {
     document.removeEventListener("fullscreenchange", lockKeys);
     navigator.keyboard?.unlock?.();
   };
+}
+
+// ---------- shared folder: the streamer's side ----------
+
+// The streamer picks a folder and viewers browse it, read-only, over the peer
+// connection that already carries the video. On the "files" channel:
+//   viewer -> streamer  {t:"open",path} (and follow its changes) | {t:"close"}
+//   streamer -> viewer  {t:"folder",name} | {t:"list",path,entries,last,cut,err}
+// `path` is the list of names from the folder down. On a "get" channel:
+//   viewer -> streamer  {path}, then {ack} with the bytes it has stored
+//   streamer -> viewer  {size}, the bytes, then {end:true}; or {err}
+const DIR_MAX = 5000;
+const CHUNK = 64 * 1024; // what every browser takes in one message
+const WINDOW = 4 * 1024 * 1024; // sent and not stored yet
+
+/** Left out of the list, and refused if asked for by name. */
+const isHidden = (name) => /^\.|^~\$|^(desktop\.ini|thumbs\.db)$/i.test(name);
+
+const keyOf = (path) => path.join("/"); // names can't have a "/"
+const validPath = (p) => Array.isArray(p) && p.length <= 64 && p.every((n) => typeof n === "string" && n && !isHidden(n));
+
+async function dirAt(path) {
+  let dir = state.folder;
+  if (!dir) throw new DOMException("", "NotFoundError");
+  for (const name of path) dir = await dir.getDirectoryHandle(name);
+  return dir;
+}
+
+async function fileAt(path) {
+  const dir = await dirAt(path.slice(0, -1));
+  return (await dir.getFileHandle(path.at(-1))).getFile();
+}
+
+/** A folder's content as [name, size, modified], size -1 for folders. */
+async function scanDir(path) {
+  const found = [];
+  let cut = false;
+  for await (const h of (await dirAt(path)).values()) {
+    if (isHidden(h.name)) continue;
+    if (found.length >= DIR_MAX) {
+      cut = true;
+      break;
+    }
+    found.push(h);
+  }
+  const entries = [];
+  for (let i = 0; i < found.length; i += 64) {
+    const part = await Promise.all(found.slice(i, i + 64).map(async (h) => {
+      if (h.kind === "directory") return [h.name, -1, 0];
+      const f = await h.getFile().catch(() => null); // gone or locked meanwhile
+      return f && [h.name, f.size, f.lastModified];
+    }));
+    entries.push(...part.filter(Boolean));
+  }
+  return { entries, cut };
+}
+
+const dirs = new Map(); // path key -> { subs, last, json }: folders someone has open
+
+/** Calls `fn` with the folder's content now and whenever it changes. */
+function followDir(path, fn) {
+  const key = keyOf(path);
+  let d = dirs.get(key);
+  if (!d) {
+    d = { subs: new Set(), last: null, json: "" };
+    dirs.set(key, d);
+    void (async () => {
+      while (dirs.get(key) === d) {
+        const t = performance.now();
+        const now = await scanDir(path).catch((e) => ({ entries: [], err: e?.name === "NotFoundError" ? "gone" : "read" }));
+        if (dirs.get(key) !== d) return;
+        const json = JSON.stringify(now);
+        if (json !== d.json) {
+          d.json = json;
+          d.last = now;
+          for (const f of d.subs) f(now);
+        }
+        // Huge folders are looked at less often.
+        await new Promise((r) => setTimeout(r, Math.max(2000, (performance.now() - t) * 5)));
+      }
+    })();
+  } else if (d.last) fn(d.last);
+  d.subs.add(fn);
+  return () => {
+    d.subs.delete(fn);
+    if (!d.subs.size && dirs.get(key) === d) dirs.delete(key);
+  };
+}
+
+function filesSend(ch, msg) {
+  if (ch?.readyState === "open") ch.send(JSON.stringify(msg));
+}
+const tellFolder = (v) => filesSend(v.files, { t: "folder", name: state.folder?.name ?? null });
+
+/** Starts sharing a folder, changes it, or (null) stops. */
+function shareFolder(handle) {
+  if (!handle && !state.folder) return;
+  state.folder = handle;
+  dirs.clear();
+  for (const v of state.viewers.values()) {
+    stopServing(v);
+    tellFolder(v);
+  }
+  const btn = $("live-folder");
+  btn.classList.toggle("on", !!handle);
+  btn.title = handle ? `Pasta compartilhada: ${handle.name}` : "Compartilhar uma pasta";
+}
+
+function stopServing(v) {
+  v.unsub?.();
+  v.unsub = null;
+  for (const t of [...v.transfers]) t.stop();
+}
+
+function parseMessage(data) {
+  try {
+    return JSON.parse(data) ?? {};
+  } catch {
+    return {};
+  }
+}
+
+function onFilesRequest(v, data) {
+  const m = parseMessage(data);
+  if (m.t !== "open" && m.t !== "close") return;
+  v.unsub?.();
+  v.unsub = null;
+  if (m.t === "close" || !state.folder || !validPath(m.path)) return;
+  v.unsub = followDir(m.path, ({ entries, cut, err }) => {
+    // In parts: a message has a size limit.
+    for (let i = 0; i === 0 || i < entries.length; i += 100) {
+      filesSend(v.files, { t: "list", path: m.path, entries: entries.slice(i, i + 100), last: i + 100 >= entries.length, cut, err });
+    }
+  });
+}
+
+// The streamer's tab is usually hidden, where timers fire once a second: too
+// coarse to pace an upload. A worker's are not slowed down.
+let clock = null;
+let clockId = 0;
+const clockWaits = new Map();
+function sleepExact(ms) {
+  if (!clock) {
+    const code = "onmessage = (e) => setTimeout(() => postMessage(e.data[0]), e.data[1])";
+    clock = new Worker(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+    clock.onmessage = (e) => {
+      clockWaits.get(e.data)?.();
+      clockWaits.delete(e.data);
+    };
+  }
+  return new Promise((r) => {
+    clockWaits.set(++clockId, r);
+    clock.postMessage([clockId, ms]);
+  });
+}
+
+const RATE_MIN = 256 * 1024; // bytes/s, to each viewer
+const RATE_MAX = 64 * 1024 * 1024;
+
+/** Once a second while a viewer downloads: speeds up until the video to them
+ *  starts to suffer (its bandwidth estimate falls, or the delay grows). */
+async function tunePace(v) {
+  const p = v.pace;
+  let room = 0, rtt = 0;
+  for (const s of (await v.pc.getStats().catch(() => new Map())).values()) {
+    if (s.type !== "candidate-pair" || !s.nominated || s.state !== "succeeded") continue;
+    room = s.availableOutgoingBitrate ?? 0;
+    rtt = s.currentRoundTripTime ?? 0;
+  }
+  const used = p.used;
+  p.used = 0;
+  p.room = Math.max(room, p.room * 0.98);
+  if (rtt) p.rtt = Math.min(rtt, p.rtt);
+  const squeezed = room && room < Math.min(state.quality.kbps * 1000, p.room * 0.7);
+  if (squeezed || rtt > p.rtt + 0.15) p.rate = Math.max(RATE_MIN, p.rate * 0.6);
+  else if (used > p.rate * 0.7) p.rate = Math.min(RATE_MAX, p.rate * 1.3);
+}
+
+/** Answers one download. */
+function serveFile(v, ch) {
+  if (ch.label !== "get" || v.transfers.size >= 8) {
+    ch.close();
+    return;
+  }
+  let asked = false, stopped = false, sent = 0, acked = 0, wake = () => {};
+  const t = {
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      v.transfers.delete(t);
+      if (!v.transfers.size) {
+        clearInterval(v.pace.timer);
+        v.pace = null;
+      }
+      ch.close();
+      wake();
+    },
+  };
+  v.transfers.add(t);
+  if (!v.pace) {
+    v.pace = { rate: 2 * 1024 * 1024, next: 0, used: 0, room: 0, rtt: Infinity };
+    v.pace.timer = setInterval(() => void tunePace(v), 1000);
+  }
+  ch.bufferedAmountLowThreshold = 2 * CHUNK;
+  ch.onbufferedamountlow = () => wake();
+  ch.onclose = t.stop;
+  ch.onmessage = (e) => {
+    const m = parseMessage(e.data);
+    if (Number.isFinite(m.ack)) {
+      acked = m.ack;
+      wake();
+    } else if (!asked) {
+      asked = true;
+      run(m.path).catch((err) => stopped || filesSend(ch, { err: err?.name === "NotFoundError" ? "gone" : "read" }));
+    }
+  };
+  async function run(path) {
+    if (!validPath(path) || !path.length) throw new DOMException("", "NotFoundError");
+    const file = await fileAt(path);
+    if (stopped) return;
+    filesSend(ch, { size: file.size });
+    for (let at = 0; at < file.size; at += 16 * CHUNK) {
+      // Fails if the file changed since: half of each version is no use.
+      const block = await file.slice(at, at + 16 * CHUNK).arrayBuffer();
+      for (let i = 0; i < block.byteLength; i += CHUNK) {
+        const part = new Uint8Array(block, i, Math.min(CHUNK, block.byteLength - i));
+        while (!stopped && (sent - acked > WINDOW || ch.bufferedAmount > 8 * CHUNK)) await new Promise((r) => (wake = r));
+        if (stopped) return;
+        const p = v.pace, now = performance.now();
+        p.next = Math.max(now, p.next) + (part.length / p.rate) * 1000;
+        p.used += part.length;
+        if (p.next - now > 15) await sleepExact(p.next - now);
+        if (stopped || ch.readyState !== "open") return;
+        ch.send(part);
+        sent += part.length;
+      }
+    }
+    filesSend(ch, { end: true });
+  }
+}
+
+// ---------- shared folder: the window ----------
+
+const FOLDER_ICON = "M3 6h6l2 2.5h10V19H3z";
+const FILE_ICON = "M6 3h8l4 4v14H6zM14 3v4h4";
+const IMAGE_ICON = "M4 5h16v14H4zM4 16l4.5-4.5 4 4L15 13l5 4.5M15.5 8.5v.01";
+const DOWNLOAD_ICON = "M12 4v11M7 10.5l5 5 5-5M4 20h16";
+const DONE_ICON = "M5 12.5l4.5 4.5L19 7.5";
+
+const IMAGE_TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", avif: "image/avif", bmp: "image/bmp" };
+const PREVIEW_MAX = 25 * 1024 * 1024;
+const MEMORY_SMALL = 100 * 1024 * 1024; // up to here, a plain browser download
+const MEMORY_MAX = 500 * 1024 * 1024; // where the page can't write to disk
+const GETS_AT_ONCE = 3;
+
+const files = {
+  host: false, // showing our own folder
+  path: [],
+  entries: null, // null: loading
+  parts: [],
+  cut: false,
+  err: "",
+  note: "",
+  rows: new Map(),
+  unsub: null,
+  gets: new Map(), // path key -> download, see getFile()
+  preview: null,
+};
+
+const imageType = (name) => IMAGE_TYPES[name.split(".").at(-1).toLowerCase()];
+
+function sizeText(n) {
+  if (n < 1024) return `${n} B`;
+  let u = -1;
+  do {
+    n /= 1024;
+    u++;
+  } while (n >= 1000 && u < 3);
+  return `${n.toLocaleString("pt-BR", { maximumFractionDigits: n < 10 ? 1 : 0 })} ${["KB", "MB", "GB", "TB"][u]}`;
+}
+
+function dateText(ms) {
+  const d = new Date(ms), day = new Date();
+  if (d.toDateString() === day.toDateString()) return `hoje ${d.toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}`;
+  day.setDate(day.getDate() - 1);
+  return d.toDateString() === day.toDateString() ? "ontem" : d.toLocaleDateString("pt-BR");
+}
+
+/** A problem, where it can be seen: the open window covers the notices. */
+let noteTimer = 0;
+function filesNote(text) {
+  if (!$("files-dialog").open) {
+    notice(text, { timeout: 9000 });
+    return;
+  }
+  files.note = text;
+  clearTimeout(noteTimer);
+  noteTimer = setTimeout(() => {
+    files.note = "";
+    renderGets();
+  }, 9000);
+  renderGets();
+}
+
+function openFiles(host) {
+  files.host = host;
+  files.note = "";
+  if (!$("files-dialog").open) $("files-dialog").showModal();
+  openDir([]);
+}
+
+function openDir(path) {
+  files.path = path;
+  files.entries = null;
+  files.parts = [];
+  files.err = "";
+  files.cut = false;
+  files.rows.clear();
+  files.unsub?.();
+  files.unsub = null;
+  renderPath();
+  renderFiles();
+  $("files-list").scrollTop = 0;
+  if (!files.host) filesSend(state.watching?.files, { t: "open", path });
+  else if (state.folder) files.unsub = followDir(path, showDir);
+}
+
+const byName = new Intl.Collator("pt-BR", { numeric: true, sensitivity: "base" });
+function showDir({ entries, cut, err }) {
+  files.entries = [...entries].sort((a, b) => (b[1] < 0) - (a[1] < 0) || byName.compare(a[0], b[0]));
+  files.cut = !!cut;
+  files.err = err ?? "";
+  renderFiles();
+}
+
+const openFolderName = () => (files.host ? state.folder?.name : state.watching?.folder);
+
+function renderPath() {
+  const all = [openFolderName() ?? "", ...files.path];
+  $("files-path").replaceChildren(...all.flatMap((name, i) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = b.title = name;
+    if (i === all.length - 1) b.setAttribute("aria-current", "page");
+    else b.onclick = () => openDir(files.path.slice(0, i));
+    return i ? ["›", b] : [b];
+  }));
+}
+
+function renderFiles() {
+  const shared = !!openFolderName();
+  const list = $("files-list");
+  $("files-dialog").classList.toggle("listing", shared);
+  $("files-title").textContent = !files.host ? `Arquivos de ${nameOf(state.watching?.id)}` : shared ? "Sua pasta compartilhada" : "Compartilhar uma pasta";
+  $("files-intro").hidden = shared;
+  $("files-host").hidden = !files.host;
+  $("files-stop").hidden = !shared;
+  $("files-pick").querySelector("span").textContent = shared ? "Trocar pasta" : "Escolher pasta";
+  $("files-pick").disabled = !window.showDirectoryPicker;
+  $("files-unsupported").hidden = !!window.showDirectoryPicker;
+  $("files-path").hidden = !shared;
+  const entries = files.entries ?? [];
+  const empty = !shared || entries.length ? ""
+    : files.err === "gone" ? "Esta pasta não existe mais."
+    : files.err ? "Não deu para ler esta pasta."
+    : files.entries ? "Pasta vazia." : "Carregando…";
+  $("files-empty").textContent = empty;
+  $("files-empty").hidden = !empty;
+  list.hidden = !entries.length;
+  // Rows that didn't change are kept, with the scroll and the focus.
+  const top = list.scrollTop, focused = document.activeElement;
+  const rows = new Map();
+  for (const e of entries) {
+    const id = JSON.stringify(e);
+    rows.set(id, files.rows.get(id) ?? fileRow(e));
+  }
+  files.rows = rows;
+  const next = [...rows.values()];
+  if (next.length !== list.childElementCount || next.some((li, i) => li !== list.children[i])) {
+    list.replaceChildren(...next);
+    list.scrollTop = top;
+    if (list.contains(focused)) focused.focus({ preventScroll: true });
+  }
+  renderGets();
+}
+
+function fileRow([name, size, at]) {
+  const li = document.createElement("li");
+  const path = [...files.path, name];
+  const isDir = size < 0, image = imageType(name) && size <= PREVIEW_MAX;
+  const open = isDir ? () => openDir(path) : image ? () => previewFile(path) : files.host ? null : () => getFile(path, size, at);
+  const main = document.createElement(open ? "button" : "div");
+  main.className = "file-name";
+  main.title = name;
+  if (open) {
+    main.type = "button";
+    main.onclick = open;
+  }
+  const label = document.createElement("span");
+  label.textContent = name;
+  main.append(iconOf(isDir ? FOLDER_ICON : imageType(name) ? IMAGE_ICON : FILE_ICON), label);
+  li.append(main);
+  if (isDir) {
+    li.className = "dir";
+    return li;
+  }
+  const about = [["size", sizeText(size)], ["date", dateText(at)]].map(([cls, text]) => {
+    const s = document.createElement("span");
+    s.className = `meta ${cls}`;
+    s.textContent = text;
+    return s;
+  });
+  li.append(...about);
+  if (files.host) return li;
+
+  const act = document.createElement("button");
+  act.type = "button";
+  act.className = "act";
+  const getting = document.createElement("span");
+  getting.className = "getting";
+  getting.hidden = true;
+  const bar = document.createElement("progress");
+  bar.max = size || 1;
+  bar.setAttribute("aria-label", `Baixando ${name}`);
+  const pct = document.createElement("span");
+  getting.append(bar, pct);
+  li.append(getting, act);
+  let shown = "";
+  li.update = () => {
+    const found = files.gets.get(keyOf(path));
+    const g = found?.at === at && found.size === size ? found : null; // not of an older version
+    const busy = g && g.state !== "done";
+    const look = busy ? "busy" : g ? "done" : "idle";
+    if (look !== shown) {
+      shown = look;
+      for (const s of about) s.hidden = !!busy;
+      getting.hidden = !busy;
+      li.classList.toggle("done", look === "done");
+      act.replaceChildren(iconOf(busy ? CLOSE_ICON : g ? DONE_ICON : DOWNLOAD_ICON));
+      act.title = busy ? "Cancelar" : g ? "Baixado. Clique para baixar de novo" : "Baixar";
+      act.setAttribute("aria-label", `${busy ? "Cancelar" : g ? "Baixar de novo" : "Baixar"} ${name}`);
+    }
+    if (!busy) return;
+    bar.value = g.got;
+    pct.textContent = g.state === "waiting" ? "Na fila" : `${Math.floor((g.got / (size || 1)) * 100)}%`;
+  };
+  act.onclick = () => {
+    const g = files.gets.get(keyOf(path));
+    if (g && g.state !== "done") g.cancel();
+    else void getFile(path, size, at);
+  };
+  return li;
+}
+
+/** Progress: on each row, under the list and on the toolbar's button. */
+function renderGets() {
+  for (const li of files.rows.values()) li.update?.();
+  const busy = [...files.gets.values()].filter((g) => g.state !== "done");
+  const total = busy.reduce((n, g) => n + g.size, 0), got = busy.reduce((n, g) => n + g.got, 0);
+  const pct = Math.floor((got / (total || 1)) * 100);
+  const text = files.note || [
+    busy.length && !files.host ? `${busy.length === 1 ? "Baixando 1 arquivo" : `Baixando ${busy.length} arquivos`} · ${pct}% de ${sizeText(total)}` : "",
+    files.cut ? `Mostrando só ${DIR_MAX.toLocaleString("pt-BR")} itens desta pasta.` : "",
+  ].filter(Boolean).join(" · ");
+  $("files-status").textContent = text;
+  $("files-status").hidden = !text;
+  $("files-status").classList.toggle("warn", !!files.note);
+  const btn = $("tool-files");
+  btn.classList.toggle("getting", busy.length > 0);
+  btn.style.setProperty("--done", `${pct}%`);
+  btn.title = busy.length ? `Arquivos: baixando, ${pct}%` : "Arquivos";
+}
+
+$("files-dialog").addEventListener("close", () => {
+  files.unsub?.();
+  files.unsub = null;
+  files.preview?.cancel();
+  if (!files.host) filesSend(state.watching?.files, { t: "close" });
+});
+$("files-close").onclick = () => $("files-dialog").close();
+$("files-dialog").addEventListener("click", (e) => {
+  if (e.target !== $("files-dialog")) return;
+  const r = $("files-dialog").getBoundingClientRect(); // the padding is the dialog too
+  if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) $("files-dialog").close();
+});
+$("live-folder").onclick = () => state.media && openFiles(true);
+$("tool-files").onclick = () => state.watching?.folder && openFiles(false);
+$("files-stop").onclick = () => {
+  shareFolder(null);
+  openDir([]);
+};
+$("files-pick").onclick = async () => {
+  let handle;
+  try {
+    handle = await showDirectoryPicker({ id: "ss-folder", mode: "read" });
+  } catch (err) {
+    if (err?.name !== "AbortError") filesNote("Não foi possível abrir essa pasta.");
+    return;
+  }
+  if (!state.media) return; // the stream ended meanwhile
+  shareFolder(handle);
+  if ($("files-dialog").open) openDir([]);
+};
+
+// ---------- shared folder: the viewer's side ----------
+
+function onFilesMessage(w, data) {
+  if (state.watching !== w) return;
+  const m = parseMessage(data);
+  if (m.t === "folder") onFolder(w, typeof m.name === "string" ? m.name : null);
+  if (m.t !== "list" || files.host || !$("files-dialog").open) return;
+  if (!Array.isArray(m.path) || keyOf(m.path) !== keyOf(files.path) || !Array.isArray(m.entries)) return;
+  files.parts.push(...m.entries.filter((e) => Array.isArray(e) && typeof e[0] === "string" && Number.isFinite(e[1]) && Number.isFinite(e[2])));
+  if (m.last) showDir({ entries: files.parts.splice(0), cut: m.cut, err: m.err });
+}
+
+/** The folder of who we watch: a new one, another, or none. */
+function onFolder(w, name) {
+  if (!name && !w.folder) return;
+  const open = $("files-dialog").open && !files.host;
+  const lost = [...files.gets.values()].filter((g) => g.state !== "done");
+  w.folder = name;
+  files.preview?.cancel();
+  files.gets.clear(); // first: cancelling one starts the next in line
+  for (const g of lost) g.cancel();
+  $("tool-files").hidden = !name;
+  renderGets();
+  if (name && open) openDir([]);
+  else if (open) $("files-dialog").close();
+  if (lost.length) notice(lost.length === 1 ? `O download de ${lost[0].name} foi interrompido.` : `${lost.length} downloads foram interrompidos.`, { red: true });
+  if (name && !open) {
+    notice(`${nameOf(w.id)} compartilhou a pasta ${name}.`, {
+      icon: FOLDER_ICON,
+      timeout: 10000,
+      actions: [{ label: "Ver arquivos", strong: true, onClick: (el) => {
+        el.remove();
+        if (state.watching === w && w.folder) openFiles(false);
+      } }],
+    });
+  } else if (open && !name) notice("A pasta não está mais sendo compartilhada.", { timeout: 5000 });
+}
+
+/** Receives a file, handing each piece to `write`. Rejects with the reason:
+ *  gone, read (changed or unreadable), write, lost or cancelled. */
+function receive(path, write) {
+  const ch = state.watching.pc.createDataChannel("get", { ordered: true });
+  ch.binaryType = "arraybuffer";
+  let size = -1, stored = 0, told = 0, over = false, queue = Promise.resolve(), fail;
+  const done = new Promise((resolve, reject) => {
+    fail = (why) => reject(new Error(why));
+    ch.onopen = () => ch.send(JSON.stringify({ path }));
+    ch.onclose = () => fail("lost");
+    ch.onmessage = (e) => {
+      if (typeof e.data !== "string") {
+        queue = queue.then(() => over || write(e.data)).then(() => {
+          stored += e.data.byteLength;
+          if (stored - told < 4 * CHUNK) return;
+          told = stored;
+          filesSend(ch, { ack: stored });
+        }).catch(() => fail("write"));
+        return;
+      }
+      const m = parseMessage(e.data);
+      if (m.err) fail(m.err);
+      else if (m.end) queue.then(() => (stored === size ? resolve() : fail("read")));
+      else if (Number.isFinite(m.size)) size = m.size;
+    };
+  }).finally(() => {
+    over = true;
+    ch.onclose = ch.onmessage = null;
+    ch.close();
+  });
+  return { done, cancel: () => fail("cancelled") };
+}
+
+/** Somewhere to put a download: the disk when large and the browser lets us. */
+async function saveTarget(name, size) {
+  if (size > MEMORY_SMALL && window.showSaveFilePicker) {
+    const handle = await showSaveFilePicker({ suggestedName: name }).catch((e) => {
+      if (e instanceof TypeError) return showSaveFilePicker(); // a name it refuses
+      throw e;
+    });
+    const out = await handle.createWritable();
+    return {
+      write: (b) => out.write(b),
+      finish: () => out.close(),
+      async drop() {
+        await out.abort().catch(() => {});
+        // The picker leaves an empty file; one that was there keeps its content.
+        if ((await handle.getFile()).size === 0) await handle.remove?.();
+      },
+    };
+  }
+  if (size > MEMORY_MAX) {
+    filesNote(`${name} tem ${sizeText(size)}. Para baixar arquivos com mais de 500 MB, use o Chrome ou Edge no computador.`);
+    return null;
+  }
+  let parts = [], few = [], n = 0;
+  return {
+    async write(b) {
+      few.push(b);
+      n += b.byteLength;
+      if (n < 8 * 1024 * 1024) return;
+      parts.push(new Blob(few)); // the browser may keep these out of memory
+      few = [];
+      n = 0;
+    },
+    async finish() {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(new Blob([...parts, ...few], { type: "application/octet-stream" }));
+      a.download = name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    },
+    async drop() {
+      parts = [];
+      few = [];
+    },
+  };
+}
+
+const GET_ERRORS = {
+  gone: (n) => `${n} não existe mais na pasta.`,
+  read: (n) => `Não deu para ler ${n}. Se o arquivo foi alterado agora, tente de novo.`,
+  write: (n) => `Não deu para salvar ${n}. Veja se há espaço no disco.`,
+  lost: (n) => `O download de ${n} foi interrompido.`,
+};
+
+async function getFile(path, size, at) {
+  const key = keyOf(path), name = path.at(-1), w = state.watching;
+  const pending = () => files.gets.has(key) && files.gets.get(key).state !== "done";
+  if (pending()) return;
+  let target;
+  try {
+    target = await saveTarget(name, size);
+  } catch (err) {
+    if (err?.name !== "AbortError") filesNote(GET_ERRORS.write(name));
+    return;
+  }
+  if (!target) return;
+  const drop = () => target.drop().catch(() => {});
+  const folder = w?.folder;
+  if (state.watching !== w || !folder || pending()) { // changed behind the picker
+    await drop();
+    return;
+  }
+  const g = { name, size, at, got: 0, state: "waiting", stop: drop };
+  let cancelled = false;
+  g.cancel = () => {
+    cancelled = true;
+    if (files.gets.get(key) === g) files.gets.delete(key);
+    g.stop();
+    nextGets();
+    renderGets();
+  };
+  g.run = async () => {
+    g.state = "active";
+    try {
+      const r = receive(path, async (b) => {
+        await target.write(b);
+        g.got += b.byteLength;
+        drawGets();
+      });
+      g.stop = r.cancel;
+      await r.done;
+      await target.finish().catch(() => {
+        throw new Error("write");
+      });
+      g.state = "done";
+    } catch (err) {
+      await drop();
+      if (files.gets.get(key) === g) files.gets.delete(key);
+      if (!cancelled) filesNote((GET_ERRORS[err?.message] ?? GET_ERRORS.lost)(name));
+    }
+    nextGets();
+    renderGets();
+  };
+  files.gets.set(key, g);
+  nextGets();
+  renderGets();
+}
+
+function nextGets() {
+  const all = [...files.gets.values()];
+  let free = GETS_AT_ONCE - all.filter((g) => g.state === "active").length;
+  for (const g of all) if (g.state === "waiting" && free-- > 0) void g.run();
+}
+
+let getsDrawn = 0;
+function drawGets() {
+  if (performance.now() - getsDrawn < 150) return;
+  getsDrawn = performance.now();
+  renderGets();
+}
+
+/** An image of the folder, in the same window as those of the chat. */
+async function previewFile(path) {
+  const name = path.at(-1), dialog = $("files-dialog");
+  files.preview?.cancel();
+  let mine = null, url = "";
+  dialog.style.cursor = "progress";
+  try {
+    let blob;
+    if (files.host) blob = await fileAt(path);
+    else {
+      const parts = [];
+      let n = 0;
+      mine = files.preview = receive(path, async (b) => {
+        if ((n += b.byteLength) > 2 * PREVIEW_MAX) throw new Error("too large");
+        parts.push(b);
+      });
+      await mine.done;
+      blob = new Blob(parts, { type: imageType(name) });
+    }
+    url = URL.createObjectURL(blob);
+    const test = new Image();
+    test.src = url;
+    await test.decode();
+    if (dialog.open && !$("lightbox").open) {
+      $("lightbox-img").src = url;
+      $("lightbox-img").alt = name;
+      $("lightbox").showModal();
+      url = ""; // freed when it closes
+    }
+  } catch (err) {
+    if (err?.message !== "cancelled") filesNote(`Não deu para abrir ${name}.`);
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+    if (files.preview === mine) {
+      files.preview = null;
+      dialog.style.cursor = "";
+    }
+  }
 }
 
 // ---------- stage tools ----------

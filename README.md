@@ -19,6 +19,7 @@ Quem assiste aponta, desenha e, se você deixar, controla o seu PC.
 - **Apontar** e **desenhar** sobre a transmissão. As marcações aparecem no monitor de verdade de quem transmite.
 - **Controlar** o mouse e o teclado de quem transmite, sempre com permissão.
 - **Conversar** no chat da sala, com links e imagens coladas com `Ctrl+V`.
+- **Compartilhar uma pasta** do computador: quem assiste vê os arquivos em tempo real e baixa.
 - **Ligar e desligar** som, marcações, lousa, controle e chat durante a live.
 
 Para assistir, basta o navegador. Para transmitir também, mas alguns recursos precisam do `screenshare.exe` aberto no computador de quem transmite:
@@ -27,6 +28,7 @@ Para assistir, basta o navegador. Para transmitir também, mas alguns recursos p
 |---|:---:|:---:|
 | Tela e som | ✓ | ✓ |
 | Chat e imagens | ✓ | ✓ |
+| Compartilhar uma pasta (Chrome ou Edge) | ✓ | ✓ |
 | Marcações no seu monitor | | ✓ |
 | Lousa | | ✓ |
 | Controle remoto | | ✓ |
@@ -66,6 +68,15 @@ O controle sempre pede a sua permissão e só funciona com a tela inteira compar
 - **Imagens:** cole com `Ctrl+V` e aperte Enter. Clicar nela abre em tamanho grande.
 - **Duração:** tudo fica só na memória do servidor. Some 24 horas depois de a última pessoa sair, ou quando o servidor reinicia. As imagens têm um limite de 20 MB por sala; depois dele, saem as mais antigas.
 - **Na tela:** com **Mostrar o chat na minha tela e na transmissão**, as mensagens aparecem sobre o monitor de quem transmite, e assim no vídeo. Sem o exe, ou compartilhando só uma janela, elas aparecem só por cima do vídeo de quem assiste.
+
+### Pasta compartilhada
+
+Durante a transmissão, clique na pasta sobre a sua prévia e em **Escolher pasta**. Quem assiste ganha o botão **Arquivos** no vídeo, navega pelas subpastas, abre imagens e baixa o que quiser. Arquivos novos, alterados ou apagados aparecem na lista em poucos segundos.
+
+- **Só leitura:** ninguém altera nem apaga nada, nem sai da pasta escolhida. Mas tudo o que está nela, inclusive as subpastas, fica disponível para qualquer pessoa que entrar na sala. Só ficam de fora nomes que começam com ponto (`.env`, `.git`) e arquivos internos do Windows e do Office.
+- **Direto entre os navegadores:** os arquivos não ficam no servidor. Sem conexão direta, passam pelo TURN e usam a banda dele. O envio diminui o ritmo quando atrapalha o vídeo.
+- **Navegadores:** quem compartilha precisa do Chrome ou Edge no computador, que não aceitam pastas como Documentos e Downloads inteiras, só subpastas delas. Para baixar, serve qualquer um, com limite de 500 MB por arquivo no Firefox e no Safari.
+- **Duração:** o acesso acaba ao clicar em **Parar de compartilhar** ou ao parar a transmissão.
 
 ## O programa da bandeja
 

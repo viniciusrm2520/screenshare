@@ -108,7 +108,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .chat-form button { flex: none; width: 40px; padding: 0; display: grid; place-items: center; }
 
 /* Like .tools, over the streamer's own preview */
-.live-options { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 6px; }
+.live-options { position: absolute; left: 8px; right: 8px; bottom: 8px; display: flex; gap: 4px; }
 #board-clear-all { margin-left: auto; }
 
 /* The last messages over the picture, when the streamer turns it on */
@@ -154,7 +154,7 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
   width: 36px; height: 36px; padding: 0; display: grid; place-items: center;
   background: rgba(10, 14, 22, 0.75); border-color: rgba(255, 255, 255, 0.15);
 }
-.live-options button { width: 32px; height: 32px; }
+.live-options button { flex: 0 1 32px; min-width: 0; height: 32px; }
 .tools button.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 .live-options button.on { color: var(--accent); }
 .tools .icon, .live-options .icon {
@@ -242,6 +242,45 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
 .lightbox::backdrop { background: rgba(0, 0, 0, 0.8); }
 .lightbox img { max-width: calc(100vw - 48px); max-height: calc(100vh - 48px); border-radius: 8px; cursor: default; }
 .lightbox button { position: absolute; top: 16px; right: 16px; width: 40px; height: 40px; padding: 0; display: grid; place-items: center; background: rgba(10, 14, 22, 0.75); }
+/* The shared folder */
+.files { width: min(680px, calc(100% - 32px)); overflow: hidden; }
+.files[open] { display: flex; flex-direction: column; gap: 12px; }
+.files.listing { height: min(620px, calc(100% - 32px)); }
+.files .warn { color: var(--warn); }
+.files-head { display: flex; align-items: center; gap: 12px; }
+.files-head h2 { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-head button { flex: none; width: 34px; height: 34px; padding: 0; display: grid; place-items: center; }
+.files-intro { display: grid; gap: 10px; line-height: 1.5; overflow: auto; }
+.files-path { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 2px; font-size: 13px; max-height: 84px; overflow: auto; color: var(--muted); }
+.files-path button { max-width: 220px; padding: 3px 7px; border-color: transparent; background: none; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-path button:hover { background: var(--panel-2); }
+.files-path button[aria-current] { color: var(--text); font-weight: 600; cursor: default; }
+.files-list { flex: 1; min-height: 0; margin: 0; padding: 0; overflow-y: auto; overscroll-behavior: contain; list-style: none; border-top: 1px solid var(--line); scrollbar-width: thin; scrollbar-color: var(--line) transparent; }
+.files-list li { display: grid; grid-template-columns: minmax(0, 1fr) 76px 96px 34px; align-items: center; gap: 10px; min-height: 44px; padding: 0 4px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; }
+.files-list li:hover { background: var(--panel-2); }
+.files-list .file-name { display: flex; align-items: center; gap: 10px; min-width: 0; padding: 10px 6px; border: 0; background: none; text-align: left; }
+.files-list .dir .file-name { grid-column: 1 / -1; }
+.files-list .file-name .icon { flex: none; color: var(--muted); }
+.files-list .dir .icon { color: var(--accent); }
+.files-list .file-name span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.files-list button.file-name:hover span { text-decoration: underline; text-underline-offset: 3px; }
+.files-list button:focus-visible { outline-offset: -2px; }
+.files-list .meta { color: var(--muted); font-size: 12.5px; text-align: right; white-space: nowrap; }
+.files-list .act { width: 34px; height: 34px; padding: 0; display: grid; place-items: center; border-color: transparent; background: none; }
+.files-list .act:hover { border-color: var(--accent); }
+.files-list .done .act { color: var(--accent); }
+.files-list .getting { grid-column: 2 / 4; display: flex; align-items: center; justify-content: flex-end; gap: 8px; color: var(--muted); font-size: 12.5px; }
+.files-list progress { flex: 1; min-width: 0; height: 6px; accent-color: var(--accent); }
+.files .files-empty { margin: auto; text-align: center; }
+#tool-files { position: relative; overflow: hidden; }
+#tool-files.getting::after { content: ""; position: absolute; left: 0; bottom: 0; width: var(--done, 0%); height: 3px; background: var(--accent); }
+@media (max-width: 760px) {
+  .files { width: 100%; max-width: none; max-height: none; padding: 16px; }
+  .files, .files.listing { height: 100%; border: 0; border-radius: 0; }
+  .files-list li { grid-template-columns: minmax(0, 1fr) 70px 34px; }
+  .files-list .date, .files-list progress { display: none; }
+  .files-list .getting { grid-column: 2 / 3; }
+}
 .dialog-buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 .helper-missing { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; font-size: 13.5px; line-height: 1.4; }
 #helper-get { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
