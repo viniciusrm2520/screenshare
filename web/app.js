@@ -3,7 +3,7 @@
 //
 // Signaling goes through the server's /ws as {t:"signal",to,data}; `data.k`:
 //   viewer -> streamer  watch | unwatch | answer | ice | ctlRequest | ctlStop
-//   streamer -> viewer  offer | marks | board | draw | chat | ice | notLive | ctlGranted | ctlDeny | ctlStop
+//   streamer -> viewer  offer | marks | board | draw | chat | pause | ice | notLive | ctlGranted | ctlDeny | ctlStop
 // Remote-control input travels on the "ctl" data channel the streamer opens on
 // each viewer's connection, and is only acted on for the viewer in control.
 // A shared folder is listed over the "files" channel of the same connection,
@@ -83,6 +83,8 @@ const state = {
   prompt: null, // { id, el }
   folder: null, // the shared folder's FileSystemDirectoryHandle
   controlNotice: null,
+  paused: false,
+  thumb: undefined, // of the screen before the pause: the stream is black since
   // Watching
   watching: null, // { id, pc, dc, pending, remoteSet }
   pointMode: false,
@@ -364,6 +366,7 @@ function setShareButton(live) {
   btn.querySelector("span").textContent = live ? "Parar transmissão" : "Compartilhar tela";
   btn.classList.toggle("primary", !live);
   btn.classList.toggle("stop", live);
+  $("pause-btn").hidden = !live;
 }
 
 $("share-btn").onclick = async () => {
@@ -438,7 +441,7 @@ function setLiveButton(o, on) {
 function showLiveOptions() {
   for (const o of LIVE_OPTIONS) setLiveButton(o, $(`share-${o}`).checked);
   const sound = state.media.getAudioTracks();
-  for (const t of sound) t.enabled = $("share-audio").checked;
+  for (const t of sound) t.enabled = $("share-audio").checked && !state.paused;
   // The browser, or the person in its picker, may leave the sound out.
   $("live-audio").disabled = !sound.length;
   if (!sound.length) {
@@ -449,7 +452,7 @@ function showLiveOptions() {
 
 const applyLive = {
   audio(on) {
-    for (const t of state.media.getAudioTracks()) t.enabled = on;
+    for (const t of state.media.getAudioTracks()) t.enabled = on && !state.paused;
   },
   pointers(on) {
     state.opts.pointers = on;
@@ -493,6 +496,7 @@ function stopShare() {
   clearPrompt();
   shareFolder(null);
   if (files.host) $("files-dialog").close();
+  setPaused(false);
   for (const id of [...state.viewers.keys()]) dropViewer(id);
   for (const t of state.media.getTracks()) t.stop();
   eraseStrokes(state.me, null);
@@ -537,7 +541,7 @@ async function openToViewer(id) {
     for (const enc of p.encodings) enc.maxBitrate = state.quality.kbps * 1000;
     await s.setParameters(p).catch(() => {});
   }
-  signal(id, { k: "offer", sdp: offer.sdp, marks: marksInVideo(), chat: chatForViewers(), draw: state.opts.board });
+  signal(id, { k: "offer", sdp: offer.sdp, marks: marksInVideo(), chat: chatForViewers(), draw: state.opts.board, paused: state.paused });
   sendBoard(id);
   updateViewerCount();
 }
@@ -574,6 +578,7 @@ function stopWatching(reason) {
   if (!w) return;
   if (state.ctl !== "off") signal(w.id, { k: "ctlStop" });
   setCtl("off");
+  showPaused(false);
   signal(w.id, { k: "unwatch" });
   onFolder(w, null);
   w.pc?.close();
@@ -647,6 +652,7 @@ async function onSignal(from, d) {
       if (w) w.marksInVideo = !!d.marks;
       if (w) showChatOverlay(!!d.chat);
       if (w) allowDrawing(d.draw !== false);
+      if (w) showPaused(!!d.paused);
       if (w && typeof d.sdp === "string") await acceptOffer(d.sdp).catch(() => stopWatching("Falha ao conectar."));
       break;
     case "marks":
@@ -657,6 +663,9 @@ async function onSignal(from, d) {
       break;
     case "draw":
       if (w) allowDrawing(!!d.on);
+      break;
+    case "pause":
+      if (w) showPaused(!!d.on);
       break;
     case "board":
       if (w && Array.isArray(d.strokes)) for (const s of d.strokes) remoteBoard.add(s.from, s.stroke, s.pts, s.color);
@@ -670,7 +679,7 @@ async function onSignal(from, d) {
     case "ctlDeny":
       if (w) {
         setCtl("off");
-        const why = { busy: "Outra pessoa já está no controle.", unavailable: "O controle remoto não está disponível nesta transmissão (precisa do ScreenShare aberto na bandeja e da tela inteira compartilhada)." };
+        const why = { paused: "A transmissão está pausada.", busy: "Outra pessoa já está no controle.", unavailable: "O controle remoto não está disponível nesta transmissão (precisa do ScreenShare aberto na bandeja e da tela inteira compartilhada)." };
         notice(why[d.reason] ?? "O pedido de controle foi recusado.", { timeout: 7000 });
       }
       break;
@@ -706,7 +715,7 @@ let unread = 0;
 let chatSent = [];
 
 function updateTitle() {
-  document.title = `${unread ? `(${unread}) ` : ""}${state.room} – ScreenShare`;
+  document.title = `${state.paused ? "⏸ " : ""}${unread ? `(${unread}) ` : ""}${state.room} – ScreenShare`;
 }
 
 /** The text as nodes, with http(s):// and www. addresses as links. */
@@ -1287,7 +1296,8 @@ for (const type of ["pointerup", "pointercancel"])
 function shareShape() {
   const track = state.media?.getVideoTracks()[0];
   const s = track?.getSettings() ?? {};
-  return { aspect: s.width && s.height ? s.width / s.height : 0, thumb: thumbOf($("preview")) };
+  if (!state.paused) state.thumb = thumbOf($("preview"));
+  return { aspect: s.width && s.height ? s.width / s.height : 0, thumb: state.thumb };
 }
 
 // ---------- helper (local app) ----------
@@ -1315,6 +1325,9 @@ function connectHelper() {
       announceMarks();
       announceChat();
       redrawOnScreen();
+      if (state.paused) helperSend(pauseForHelper());
+    } else if (m.type === "pauseKey") {
+      if (state.media) setPaused(!state.paused);
     } else if (m.type === "control") {
       state.helperReply?.(!!m.on, m.reason);
     } else if (m.type === "controlEnded") {
@@ -1371,6 +1384,67 @@ function setHelperOption(o, available) {
   if (o === "board") applyLive.board(box.checked); // viewers get or lose the pencil
 }
 
+// ---------- pause ----------
+
+// Paused, viewers get a black picture and silence, with "PAUSADO" over it:
+// nothing of the screen goes out. The capture goes on, so it resumes at once.
+const PAUSE_ICON = "M8 5v14M16 5v14";
+const PLAY_ICON = "M7 4.5v15l12-7.5z";
+/** The banner on the streamer's own monitor. */
+const pauseForHelper = () => ({ type: "pause", on: true, label: state.helperInfo?.pauseKey ? "PAUSADO · aperte Pause para voltar" : "PAUSADO", ...shareShape() });
+
+function setPaused(on) {
+  if (on && !state.media) return;
+  if (on === state.paused) return;
+  if (on) shareShape(); // keeps the screen's picture, to find its monitor
+  state.paused = on;
+  if (state.media) {
+    for (const t of state.media.getVideoTracks()) t.enabled = !on;
+    for (const t of state.media.getAudioTracks()) t.enabled = !on && $("live-audio").classList.contains("on");
+  }
+  if (on) {
+    endControl("paused");
+    if (state.prompt) signal(state.prompt.id, { k: "ctlDeny", reason: "paused" });
+    clearPrompt();
+  }
+  for (const id of state.viewers.keys()) signal(id, { k: "pause", on });
+  helperSend(on ? pauseForHelper() : { type: "pause", on });
+  const btn = $("pause-btn");
+  btn.querySelector("path").setAttribute("d", on ? PLAY_ICON : PAUSE_ICON);
+  btn.querySelector("span").textContent = on ? "Retomar" : "Pausar";
+  btn.title = `${on ? "Retomar" : "Pausar"} a transmissão (tecla Pause)`;
+  btn.classList.toggle("paused", on);
+  btn.setAttribute("aria-pressed", on);
+  $("preview-paused").hidden = !on;
+  updateTitle();
+}
+
+$("pause-btn").onclick = () => setPaused(!state.paused);
+
+// Without the local app, the key works while the page has the focus.
+document.addEventListener("keydown", (e) => {
+  if (e.code !== "Pause" || e.repeat || !state.media || state.helperInfo?.pauseKey) return;
+  e.preventDefault();
+  setPaused(!state.paused);
+});
+
+/** For viewers: what the streamer paused. */
+function showPaused(on) {
+  const w = state.watching;
+  $("remote-paused").hidden = !on;
+  $("remote-paused-who").textContent = on && w ? `${nameOf(w.id)} pausou a transmissão.` : "";
+  if (w) w.paused = on;
+  if (on) {
+    setPointMode(false);
+    setDrawMode(false);
+    if (state.ctl === "requesting") {
+      signal(w.id, { k: "ctlStop" });
+      setCtl("off");
+    }
+  }
+  for (const id of ["tool-point", "tool-draw", "tool-control"]) $(id).disabled = on;
+}
+
 // ---------- remote control: streamer side ----------
 
 function clearPrompt() {
@@ -1379,6 +1453,10 @@ function clearPrompt() {
 }
 
 function onControlRequest(from) {
+  if (state.paused) {
+    signal(from, { k: "ctlDeny", reason: "paused" });
+    return;
+  }
   const surface = state.media?.getVideoTracks()[0]?.getSettings().displaySurface;
   if (!state.viewers.has(from) || !state.opts.control || !state.helperInfo?.control || surface !== "monitor") {
     signal(from, { k: "ctlDeny", reason: "unavailable" });

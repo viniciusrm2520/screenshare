@@ -21,5 +21,7 @@ func startPlatform(bool) platform {
 		controlStart: func(uint64, func(string), float64, []byte, string) error { return fmt.Errorf("unsupported") },
 		controlStop:  func(uint64) {},
 		controlInput: func(uint64, map[string]any) {},
+		pause:        func(uint64, bool, string, float64, []byte) {},
+		onPauseKey:   func(func()) {},
 	}
 }

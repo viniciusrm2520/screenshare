@@ -4,8 +4,10 @@
 //
 // Protocol (JSON text frames):
 //
-//	helper -> page  {"type":"hello","version":"..","overlay":true,"control":true,"marksInVideo":true,"chat":true}
+//	helper -> page  {"type":"hello","version":"..","overlay":true,"control":true,"marksInVideo":true,"chat":true,"pauseKey":true}
 //	                (marksInVideo: pointers drawn here show up in a shared screen)
+//	page -> helper  {"type":"pause","on":true,"label":"PAUSADO","aspect":..,"thumb":..}
+//	helper -> page  {"type":"pauseKey"}   (the Pause key, pressed anywhere)
 //	page -> helper  {"type":"overlay","x":..,"y":..,"name":"Ana","color":"#22aa88","aspect":1.78,"thumb":"<base64>"}
 //	page -> helper  {"type":"draw","owner":3,"stroke":7,"pts":[x,y,x,y..],"color":"#22aa88","aspect":..,"thumb":..}
 //	page -> helper  {"type":"clear","owner":3}   (no owner: the whole board)
@@ -74,6 +76,26 @@ func Run(ctx context.Context, opts Options, st *Status) error {
 		}
 	}
 	var nextID atomic.Uint64
+	var pagesMu sync.Mutex
+	pages := map[uint64]func(string){}
+	p.onPauseKey(func() {
+		pagesMu.Lock()
+		defer pagesMu.Unlock()
+		log.Printf("helper: Pause key, %d page(s)", len(pages))
+		for _, notify := range pages {
+			notify(`{"type":"pauseKey"}`)
+		}
+	})
+	register := func(id uint64, notify func(string)) func() {
+		pagesMu.Lock()
+		pages[id] = notify
+		pagesMu.Unlock()
+		return func() {
+			pagesMu.Lock()
+			delete(pages, id)
+			pagesMu.Unlock()
+		}
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		origin := r.Header.Get("Origin")
@@ -97,7 +119,7 @@ func Run(ctx context.Context, opts Options, st *Status) error {
 		id := nextID.Add(1)
 		atomic.AddInt32(&st.Pages, 1)
 		defer atomic.AddInt32(&st.Pages, -1)
-		serve(r.Context(), c, id, origin, opts, p, st)
+		serve(r.Context(), c, id, origin, opts, p, st, register)
 	})
 	ln, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", Port))
 	if err != nil {
@@ -131,7 +153,7 @@ func originAllowed(origin string, allowed map[string]bool) bool {
 	return allowed[normalizeOrigin(origin)]
 }
 
-func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opts Options, p platform, st *Status) {
+func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opts Options, p platform, st *Status, register func(uint64, func(string)) func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	c.SetReadLimit(16 << 10)
@@ -157,7 +179,8 @@ func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opt
 			}
 		}
 	}()
-	notify(fmt.Sprintf(`{"type":"hello","version":%q,"overlay":%v,"control":%v,"marksInVideo":%v,"chat":%v}`, opts.Version, p.overlay, p.control, p.overlay, p.overlay))
+	notify(fmt.Sprintf(`{"type":"hello","version":%q,"overlay":%v,"control":%v,"marksInVideo":%v,"chat":%v,"pauseKey":%v}`, opts.Version, p.overlay, p.control, p.overlay, p.overlay, p.pauseKey))
+	defer register(id, notify)()
 
 	var pings []time.Time
 	for {
@@ -243,6 +266,15 @@ func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opt
 				continue
 			}
 			notify(`{"type":"control","on":true}`)
+		case "pause":
+			on, _ := v["on"].(bool)
+			label, _ := v["label"].(string)
+			label = cleanText(label, 80)
+			if on && label == "" {
+				continue
+			}
+			aspect, _ := v["aspect"].(float64)
+			p.pause(id, on, label, aspect, decodeThumb(v["thumb"]))
 		case "input":
 			if p.control {
 				p.controlInput(id, v)
@@ -254,6 +286,7 @@ func serve(ctx context.Context, c *websocket.Conn, id uint64, origin string, opt
 		p.controlStop(id)
 		p.clearBoard(id, -1)
 		p.clearChat(id)
+		p.pause(id, false, "", 0, nil)
 	})
 	c.Close(websocket.StatusNormalClosure, "")
 	log.Printf("helper: page disconnected: %s", origin)
@@ -301,6 +334,7 @@ func decodeThumb(v any) []byte {
 // platform is what the OS layer provides.
 type platform struct {
 	overlay, control bool
+	pauseKey         bool // the Pause key is watched: see onPauseKey
 	ping             func(x, y float64, name string, color [3]uint8, aspect float64, thumb []byte)
 	draw             func(conn uint64, key strokeKey, color [3]uint8, pts []float64, aspect float64, thumb []byte)
 	clearBoard       func(conn uint64, owner int)
@@ -309,4 +343,6 @@ type platform struct {
 	controlStart     func(owner uint64, notify func(string), aspect float64, thumb []byte, label string) error
 	controlStop      func(owner uint64)
 	controlInput     func(owner uint64, v map[string]any)
+	pause            func(conn uint64, on bool, label string, aspect float64, thumb []byte)
+	onPauseKey       func(func())
 }

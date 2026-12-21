@@ -37,6 +37,7 @@ button:disabled { opacity: 0.5; cursor: default; }
 button.with-icon { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
 button.with-icon .icon { flex: none; }
 button.stop .icon { color: var(--danger); }
+button.paused { background: var(--warn); border-color: var(--warn); color: #1a1a1a; font-weight: 600; }
 input, select {
   width: 100%;
   padding: 9px 11px;
@@ -166,6 +167,16 @@ input:focus, select:focus { outline: 2px solid var(--accent); outline-offset: 1p
   background: #c62828; color: #fff; font-size: 12px; font-weight: 600; padding: 3px 12px; border-radius: 999px;
   pointer-events: none;
 }
+
+/* Paused: over the (black) picture, under the tools */
+.paused-cover {
+  position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px;
+  background: #0b0f17; color: var(--warn); border-radius: inherit; text-align: center; pointer-events: none;
+}
+.paused-cover b { font-size: 26px; letter-spacing: 0.12em; }
+.paused-cover span { color: var(--muted); }
+.paused-cover.small { gap: 4px; background: rgba(11, 15, 23, 0.85); }
+.paused-cover.small b { font-size: 15px; }
 
 /* Whiteboard: covers the picture, see Board.render() */
 .board { position: absolute; pointer-events: none; }

@@ -20,6 +20,7 @@ Quem assiste aponta, desenha e, se você deixar, controla o seu PC.
 - **Controlar** o mouse e o teclado de quem transmite, sempre com permissão.
 - **Conversar** no chat da sala, com links e imagens coladas com `Ctrl+V`.
 - **Compartilhar uma pasta** do computador: quem assiste vê os arquivos em tempo real e baixa.
+- **Pausar** a transmissão com um botão ou com a tecla **Pause**: quem assiste vê PAUSADO, e nada da sua tela sai.
 - **Ligar e desligar** som, marcações, lousa, controle e chat durante a live.
 
 Para assistir, basta o navegador. Para transmitir também, mas alguns recursos precisam do `screenshare.exe` aberto no computador de quem transmite:
@@ -29,6 +30,7 @@ Para assistir, basta o navegador. Para transmitir também, mas alguns recursos p
 | Tela e som | ✓ | ✓ |
 | Chat e imagens | ✓ | ✓ |
 | Compartilhar uma pasta (Chrome ou Edge) | ✓ | ✓ |
+| Tecla Pause | com a página em foco | em qualquer janela |
 | Marcações no seu monitor | | ✓ |
 | Lousa | | ✓ |
 | Controle remoto | | ✓ |
@@ -68,6 +70,12 @@ O controle sempre pede a sua permissão e só funciona com a tela inteira compar
 - **Imagens:** cole com `Ctrl+V` e aperte Enter. Clicar nela abre em tamanho grande.
 - **Duração:** tudo fica só na memória do servidor. Some 24 horas depois de a última pessoa sair, ou quando o servidor reinicia. As imagens têm um limite de 20 MB por sala; depois dele, saem as mais antigas.
 - **Na tela:** com **Mostrar o chat na minha tela e na transmissão**, as mensagens aparecem sobre o monitor de quem transmite, e assim no vídeo. Sem o exe, ou compartilhando só uma janela, elas aparecem só por cima do vídeo de quem assiste.
+
+### Pausa
+
+**Pausar**, ao lado de **Parar transmissão**, troca a sua tela por uma imagem preta e corta o som, sem encerrar a live. Quem assiste vê PAUSADO, e o controle remoto termina. **Retomar** volta na hora, sem escolher a tela de novo.
+
+A tecla **Pause** do teclado faz o mesmo. Com o `screenshare.exe` aberto, ela funciona em qualquer janela, até num jogo, e um aviso PAUSADO aparece no topo do seu monitor, só para você. Sem o exe, a tecla só funciona com a página do ScreenShare em foco.
 
 ### Pasta compartilhada
 

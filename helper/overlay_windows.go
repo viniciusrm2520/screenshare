@@ -80,12 +80,24 @@ func (o *Overlay) Ping(mon rect, scale float64, x, y float64, name string, color
 
 // Banner shows (text != "") or removes the control banner on `mon`.
 func (o *Overlay) Banner(mon rect, scale float64, text string) {
-	o.post(func() { o.setBanner(mon, scale, text) })
+	o.post(func() { setBanner(bannerControl, mon, scale, text) })
 }
+
+// Paused shows (text != "") or removes the "paused" banner on `mon`.
+func (o *Overlay) Paused(mon rect, scale float64, text string) {
+	o.post(func() { setBanner(bannerPause, mon, scale, text) })
+}
+
+type bannerKind int
+
+const (
+	bannerControl bannerKind = iota // red: someone drives this PC
+	bannerPause                     // amber: the stream shows nothing
+)
 
 var (
 	markers []*marker
-	banner  uintptr
+	banners = map[bannerKind]uintptr{}
 	timerID uintptr
 	faces   = map[int]font.Face{}
 	ttf     *truetype.Font
@@ -265,20 +277,25 @@ func drawMarker(m *marker) {
 	present(m.hwnd, m.origin, m.w, m.h, dc.Image().(*image.RGBA))
 }
 
-func (o *Overlay) setBanner(mon rect, s float64, text string) {
-	if banner != 0 {
-		procDestroyWindow.Call(banner)
-		banner = 0
+func setBanner(kind bannerKind, mon rect, s float64, text string) {
+	if old := banners[kind]; old != 0 {
+		procDestroyWindow.Call(old)
+		delete(banners, kind)
 	}
-	f := face(15 * s)
+	pause := kind == bannerPause
+	px, height, icon := 15*s, 32*s, 0.0
+	if pause {
+		px, height, icon = 17*s, 40*s, 22*s // two bars before the text
+	}
+	f := face(px)
 	if text == "" || f == nil {
 		return
 	}
 	dc := gg.NewContext(1, 1)
 	dc.SetFontFace(f)
 	tw, _ := dc.MeasureString(text)
-	w := int32(math.Min(math.Ceil(tw+32*s), float64(mon.w())))
-	h := int32(math.Ceil(32 * s))
+	w := int32(math.Min(math.Ceil(tw+icon+32*s), float64(mon.w())))
+	h := int32(math.Ceil(height))
 	origin := point{mon.Left + (mon.w()-w)/2, mon.Top + int32(6*s)}
 	hwnd := createLayered(origin.X, origin.Y, w, h)
 	if hwnd == 0 {
@@ -286,16 +303,31 @@ func (o *Overlay) setBanner(mon rect, s float64, text string) {
 	}
 	dc = gg.NewContext(int(w), int(h))
 	dc.SetFontFace(f)
-	dc.SetRGBA255(200, 40, 40, 235)
+	if pause {
+		dc.SetRGBA255(232, 165, 61, 240)
+	} else {
+		dc.SetRGBA255(200, 40, 40, 235)
+	}
 	dc.DrawRoundedRectangle(0, 0, float64(w), float64(h), 8*s)
 	dc.Fill()
-	dc.SetRGB(1, 1, 1)
-	dc.DrawStringAnchored(text, float64(w)/2, float64(h)/2, 0.5, 0.35)
+	cx := float64(w)/2 + icon/2
+	if pause {
+		dc.SetRGB255(26, 26, 26)
+		left := cx - tw/2 - icon
+		bar := 4.5 * s
+		for _, x := range []float64{left + 2*s, left + 2*s + bar + 4*s} {
+			dc.DrawRoundedRectangle(x, float64(h)/2-7*s, bar, 14*s, 1.5*s)
+		}
+		dc.Fill()
+	} else {
+		dc.SetRGB(1, 1, 1)
+	}
+	dc.DrawStringAnchored(text, cx, float64(h)/2, 0.5, 0.35)
 	present(hwnd, origin, w, h, dc.Image().(*image.RGBA))
 	// For the streamer only (Windows may refuse: then viewers see it too).
 	procSetWindowDisplayAffinity.Call(hwnd, wdaExcludeCapture)
 	show(hwnd)
-	banner = hwnd
+	banners[kind] = hwnd
 }
 
 // present hands a premultiplied RGBA image to a layered window.

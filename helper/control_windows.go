@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 )
@@ -23,6 +24,7 @@ import (
 
 const inputMaxPerSec = 400
 const wmPanic = wmApp + 7
+const wmPauseKey = wmApp + 8
 
 type session struct {
 	owner   uint64
@@ -50,10 +52,17 @@ var hookCB = newCallback(func(code, wp uintptr, kb *kbdLLHook) uintptr {
 			// Releasing keys injects input: never from inside the hook.
 			procPostThreadMessageW.Call(uintptr(ctl.hookTID), wmPanic, 0, 0)
 		}
+		if kb.VKCode == vkPause && kb.Flags&llkhfInjected == 0 {
+			procPostThreadMessageW.Call(uintptr(ctl.hookTID), wmPauseKey, 0, 0)
+		}
 	}
 	r, _, _ := procCallNextHookEx.Call(0, code, wp, uintptr(unsafe.Pointer(kb)))
 	return r
 })
+
+// pauseKeyPressed runs on the hook's thread when the physical Pause key is
+// pressed anywhere: the streamer can pause from inside a game.
+var pauseKeyPressed atomic.Pointer[func()]
 
 // initControl starts the Esc watcher; false if the hook can't be installed.
 func initControl(o *Overlay, dryRun bool) bool {
@@ -78,6 +87,12 @@ func initControl(o *Overlay, dryRun bool) bool {
 			}
 			if m.Message == wmPanic && m.Hwnd == 0 {
 				ctl.endAny("esc")
+				continue
+			}
+			if m.Message == wmPauseKey && m.Hwnd == 0 {
+				if f := pauseKeyPressed.Load(); f != nil {
+					(*f)()
+				}
 				continue
 			}
 			procTranslateMessage.Call(uintptr(unsafe.Pointer(&m)))

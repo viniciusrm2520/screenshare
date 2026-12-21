@@ -71,6 +71,7 @@ const (
 	whKeyboardLL      = 13
 	llkhfInjected     = 0x10
 	vkEscape          = 0x1B
+	vkPause           = 0x13
 	halftone          = 4
 	srccopy           = 0x00CC0020
 	dibRGBColors      = 0

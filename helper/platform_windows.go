@@ -5,6 +5,7 @@ package helper
 import (
 	"fmt"
 	"log"
+	"sync"
 	"syscall"
 )
 
@@ -14,6 +15,12 @@ const (
 )
 
 var newCallback = syscall.NewCallback
+
+// The page that paused: only it takes the banner away.
+var (
+	pauseMu    sync.Mutex
+	pauseOwner uint64
+)
 
 func startPlatform(dryRun bool) platform {
 	SetDPIAware()
@@ -52,9 +59,30 @@ func startPlatform(dryRun bool) platform {
 		controlStart: func(uint64, func(string), float64, []byte, string) error { return fmt.Errorf("unsupported") },
 		controlStop:  func(uint64) {},
 		controlInput: func(uint64, map[string]any) {},
+		pause: func(conn uint64, on bool, label string, aspect float64, thumb []byte) {
+			if o == nil {
+				return
+			}
+			pauseMu.Lock()
+			defer pauseMu.Unlock()
+			if !on {
+				if pauseOwner == conn {
+					pauseOwner = 0
+					o.Paused(rect{}, 1, "")
+				}
+				return
+			}
+			if mon, scale, ok := PickMonitor(aspect, thumb); ok {
+				pauseOwner = conn
+				o.Paused(mon, scale, label)
+			}
+		},
+		onPauseKey: func(func()) {},
 	}
 	if initControl(o, dryRun) {
 		p.control = true
+		p.pauseKey = true
+		p.onPauseKey = func(f func()) { pauseKeyPressed.Store(&f) }
 		p.controlStart = ctl.start
 		p.controlStop = ctl.stop
 		p.controlInput = ctl.input
